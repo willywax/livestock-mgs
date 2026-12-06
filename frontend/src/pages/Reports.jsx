@@ -30,7 +30,10 @@ const day = (v) => (v ? String(v).slice(0, 10) : '—');
 const ymd = (d) => format(d, 'yyyy-MM-dd');
 const speciesName = (s) => SPECIES[s] || s || '—';
 const tagText = (tags) => (tags && tags.length ? tags.map((t) => `${pretty(t.id_type)}: ${t.id_value}`).join(' · ') : '');
-const animalText = (tag, tags) => [dash(tag), tagText(tags)].filter((x) => x && x !== '').join(' ');
+// The calving report falls back to a TAG_NUMBER entry when an animal has no identifiers; skip
+// entries that only repeat the tag already shown.
+const animalText = (tag, tags) => [dash(tag), tagText((tags || []).filter((t) => t.id_value !== tag))]
+  .filter((x) => x && x !== '').join(' ');
 
 function errorText(error) {
   const detail = error?.response?.data?.detail;

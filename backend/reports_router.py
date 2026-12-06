@@ -5,7 +5,7 @@ Kept separate from server.py's api_router. The paths here must never collide wit
 Queries use SQLAlchemy Core so they run on PostgreSQL and on the SQLite test database; the
 "latest cycle per animal" lookup is a row_number() window (portable) instead of LATERAL.
 
-Enum output: calving_outcome, cycle_status, id_type and by_status keys are the enum NAMES
+Enum output: calving_outcome (plus UNKNOWN when no outcome is recorded), cycle_status, id_type and by_status keys are the enum NAMES
 (LIVE_CALF, OPEN, EID ...) as in the report spec; species, sex, calf_status and abortion_stage
 use the API values (cattle, female, active, early ...) like the rest of the API.
 """
@@ -14,24 +14,22 @@ from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from auth import require_roles
 from database import get_db
 from models import (
-    Animal, AnimalIdentifier, AnimalSex, CalvingOutcome, Location, ReproductiveCycle,
-    ReproductiveCycleStatus, SpeciesType, User, UserRole,
+    Animal, AnimalAcquisitionType, AnimalIdentifier, AnimalSex, AnimalStatus, CalvingOutcome, DailyLog,
+    Event, EventAnimalLink, EventType, Location, ReproductiveCycle, ReproductiveCycleStatus, SpeciesType,
+    User, UserRole,
 )
 
 reports_router = APIRouter(prefix="/api/reports", tags=["reports"])
 
 _ANY_ROLE = (UserRole.ADMIN, UserRole.DATA_ENTRY, UserRole.VIEWER)
-_CALVED_OUTCOMES = (
-    CalvingOutcome.LIVE_CALF, CalvingOutcome.STILLBIRTH,
-    CalvingOutcome.ASSISTED_LIVE, CalvingOutcome.ASSISTED_DEAD,
-)
+# A registered calf with one of these statuses does not prove a live birth (outcome falls back to UNKNOWN).
+_NOT_ALIVE = (AnimalStatus.DEAD, AnimalStatus.MISSING)
 
 
 class TagOut(BaseModel):
@@ -96,62 +94,199 @@ class CalvingReport(BaseModel):
     rows: List[CalvingRow]
 
 
+def _parse_species(species: Optional[str]) -> Optional[SpeciesType]:
+    """Case-insensitive species query param ('Cattle', 'cattle', 'GOAT'); 422 when unknown."""
+    if species is None or not species.strip():
+        return None
+    try:
+        return SpeciesType(species.strip().lower())
+    except ValueError:
+        allowed = ", ".join(s.value for s in SpeciesType)
+        raise HTTPException(status_code=422, detail=f"Unknown species '{species}'. Use one of: {allowed}")
+
+
+def _calving_rows_from_sources(cycles, birth_links, offspring_by_event, tagged_calves):
+    """Merge the three places a calving is recorded into one list of plain dicts.
+
+    1. reproductive_cycles with an actual_calving_date (abortions excluded, missing outcome kept);
+    2. daily-log BIRTH events: the 'mother' link is the dam, the event's 'offspring' links are calves;
+    3. calves whose animals.mother_tag resolves to a dam (birth_date, else BORN acquisition_date).
+    A calf already named by a cycle (calf_animal_id) is never repeated, and a daily-log/tagged row
+    is skipped when the same dam already has a cycle calving on that date.
+    """
+    rows, cycle_calves, cycle_days, seen_calves, calfless = [], set(), set(), set(), {}
+    for c in cycles:
+        rows.append(dict(dam_id=c.animal_id, calved_date=c.actual_calving_date, outcome=c.calving_outcome,
+                         interval=c.calving_interval_days, calf_id=c.calf_animal_id, calf_sex=c.calf_sex,
+                         order=(0, c.id)))
+        if c.calf_animal_id:
+            cycle_calves.add(c.calf_animal_id)
+        cycle_days.add((c.animal_id, c.actual_calving_date))
+    seen_calves |= cycle_calves
+    for event_id, dam_id, log_date in birth_links:
+        if (dam_id, log_date) in cycle_days:
+            continue
+        calves = [cid for cid in offspring_by_event.get(event_id, []) if cid not in seen_calves]
+        for calf_id in calves or [None]:
+            row = dict(dam_id=dam_id, calved_date=log_date, outcome=None, interval=None, calf_id=calf_id,
+                       calf_sex=None, order=(1, event_id))
+            rows.append(row)
+            if calf_id is None:
+                calfless[(dam_id, log_date)] = row
+            else:
+                seen_calves.add(calf_id)
+    for calf_id, dam_id, born in tagged_calves:
+        if calf_id in seen_calves or (dam_id, born) in cycle_days:
+            continue
+        seen_calves.add(calf_id)
+        if (dam_id, born) in calfless:  # the daily-log birth had no offspring link: attach this calf
+            calfless.pop((dam_id, born))["calf_id"] = calf_id
+            continue
+        rows.append(dict(dam_id=dam_id, calved_date=born, outcome=None, interval=None, calf_id=calf_id,
+                         calf_sex=None, order=(2, calf_id)))
+    return rows
+
+
+async def _resolve_tagged_calves(db: AsyncSession):
+    """(calf_id, dam_id, birth date) for calves whose mother_tag names a registered female.
+
+    Tags compare trimmed and case-insensitively within the calf's species; a dam at the calf's
+    location wins, otherwise a single same-species match is used (ambiguous tags are skipped).
+    """
+    calves = (await db.execute(
+        select(Animal.id, Animal.mother_tag, Animal.species, Animal.location_id, Animal.birth_date,
+               Animal.acquisition_type, Animal.acquisition_date)
+        .where(Animal.mother_tag.isnot(None), func.trim(Animal.mother_tag) != "")
+    )).all()
+    if not calves:
+        return []
+    wanted = {c.mother_tag.strip().lower() for c in calves}
+    dams = (await db.execute(
+        select(Animal.id, Animal.tag_number, Animal.species, Animal.location_id)
+        .where(func.lower(func.trim(Animal.tag_number)).in_(wanted), Animal.sex == AnimalSex.FEMALE)
+        .order_by(Animal.id)
+    )).all()
+    by_tag: Dict[tuple, list] = {}
+    for d in dams:
+        by_tag.setdefault((d.tag_number.strip().lower(), d.species), []).append(d)
+    out = []
+    for c in calves:
+        born = c.birth_date or (c.acquisition_date if c.acquisition_type == AnimalAcquisitionType.BORN else None)
+        candidates = [d for d in by_tag.get((c.mother_tag.strip().lower(), c.species), []) if d.id != c.id]
+        local = [d for d in candidates if d.location_id == c.location_id]
+        match = local[0] if local else (candidates[0] if len(candidates) == 1 else None)
+        if born and match:
+            out.append((c.id, match.id, born))
+    return out
+
+
+def _fill_intervals(rows) -> None:
+    """calving_interval_days from the dam's previous distinct calving date when not stored."""
+    days_by_dam: Dict[int, List[date]] = {}
+    for r in rows:
+        days_by_dam.setdefault(r["dam_id"], []).append(r["calved_date"])
+    for r in rows:
+        if r["interval"] is None:
+            earlier = [d for d in days_by_dam[r["dam_id"]] if d < r["calved_date"]]
+            r["interval"] = (r["calved_date"] - max(earlier)).days if earlier else None
+
+
 @reports_router.get("/calving", response_model=CalvingReport)
 async def calving_report(
     location_id: Optional[int] = None,
-    species: Optional[SpeciesType] = None,
+    species: Optional[str] = None,
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles(*_ANY_ROLE)),
 ):
-    _check_dates(date_from, date_to)
-    dam, calf = aliased(Animal), aliased(Animal)
-    rc = ReproductiveCycle
-    query = (
-        select(
-            rc.actual_calving_date, rc.calving_outcome, rc.calving_interval_days, rc.calf_sex,
-            dam.id.label("dam_id"), dam.tag_number.label("dam_tag"), dam.species,
-            Location.name.label("location_name"),
-            calf.id.label("calf_id"), calf.tag_number.label("calf_tag"), calf.status.label("calf_status"),
-        )
-        .select_from(rc)
-        .join(dam, dam.id == rc.animal_id)
-        .outerjoin(calf, calf.id == rc.calf_animal_id)
-        .outerjoin(Location, Location.id == dam.location_id)
-        .where(rc.actual_calving_date.isnot(None), rc.calving_outcome.in_(_CALVED_OUTCOMES))
-        .order_by(rc.actual_calving_date.desc(), rc.id.desc())
-    )
-    if location_id is not None:
-        query = query.where(dam.location_id == location_id)
-    if species is not None:
-        query = query.where(dam.species == species)
-    if date_from:
-        query = query.where(rc.actual_calving_date >= date_from)
-    if date_to:
-        query = query.where(rc.actual_calving_date <= date_to)
-    records = (await db.execute(query)).all()
+    """Calvings from cycles, daily-log BIRTH events and dam-linked calves (see _calving_rows_from_sources).
 
-    tags = await _tags_by_animal(db, [r.dam_id for r in records] + [r.calf_id for r in records])
-    outcomes = [r.calving_outcome for r in records]
+    Location/species filter on the dam's current record. All of a dam's calvings are loaded before the
+    date filter so a missing interval can be derived from a calving outside the requested range.
+    A missing outcome reads LIVE_CALF when the calf is registered and not dead/missing, else UNKNOWN.
+    """
+    _check_dates(date_from, date_to)
+    species_value = _parse_species(species)
+    rc = ReproductiveCycle
+    cycles = (await db.execute(
+        select(rc.id, rc.animal_id, rc.actual_calving_date, rc.calving_outcome, rc.calving_interval_days,
+               rc.calf_sex, rc.calf_animal_id)
+        .where(rc.actual_calving_date.isnot(None),
+               or_(rc.calving_outcome.is_(None), rc.calving_outcome != CalvingOutcome.ABORTION))
+    )).all()
+    births = (select(Event.id).join(DailyLog, DailyLog.id == Event.daily_log_id)
+              .where(Event.event_type == EventType.BIRTH))
+    link = EventAnimalLink
+    birth_links = (await db.execute(
+        select(link.event_id, link.animal_id, DailyLog.log_date)
+        .join(Event, Event.id == link.event_id).join(DailyLog, DailyLog.id == Event.daily_log_id)
+        .where(link.event_id.in_(births), link.role == "mother", link.is_active.is_(True))
+        .order_by(link.event_id, link.animal_id)
+    )).all()
+    offspring_by_event: Dict[int, List[int]] = {}
+    for event_id, calf_id in (await db.execute(
+        select(link.event_id, link.animal_id)
+        .where(link.event_id.in_(births), link.role == "offspring", link.is_active.is_(True))
+        .order_by(link.event_id, link.id)
+    )).all():
+        offspring_by_event.setdefault(event_id, []).append(calf_id)
+    tagged_calves = await _resolve_tagged_calves(db)
+
+    rows = _calving_rows_from_sources(cycles, birth_links, offspring_by_event, tagged_calves)
+    _fill_intervals(rows)
+
+    animal_ids = {r["dam_id"] for r in rows} | {r["calf_id"] for r in rows if r["calf_id"]}
+    animals = {}
+    if animal_ids:
+        animals = {a.id: a for a in (await db.execute(
+            select(Animal.id, Animal.tag_number, Animal.species, Animal.sex, Animal.status,
+                   Animal.location_id, Location.name.label("location_name"))
+            .outerjoin(Location, Location.id == Animal.location_id).where(Animal.id.in_(animal_ids))
+        )).all()}
+
+    def keep(r) -> bool:
+        dam = animals.get(r["dam_id"])
+        return bool(dam) and (location_id is None or dam.location_id == location_id) and (
+            species_value is None or dam.species == species_value) and (
+            not date_from or r["calved_date"] >= date_from) and (not date_to or r["calved_date"] <= date_to)
+
+    rows = sorted(filter(keep, rows), key=lambda r: (r["calved_date"], -r["order"][0], r["order"][1]),
+                  reverse=True)
+
+    def outcome(r) -> str:
+        if r["outcome"] is not None:
+            return r["outcome"].name
+        calf = animals.get(r["calf_id"])
+        return "LIVE_CALF" if calf and calf.status not in _NOT_ALIVE else "UNKNOWN"
+
+    tags = await _tags_by_animal(db, animal_ids)
+
+    def tags_or_number(animal_id) -> List[TagOut]:
+        a = animals.get(animal_id)
+        if a is None:
+            return []
+        return tags.get(animal_id) or [TagOut(id_type="TAG_NUMBER", id_value=a.tag_number)]
+
+    out = []
+    for r in rows:
+        dam, calf = animals[r["dam_id"]], animals.get(r["calf_id"])
+        out.append(CalvingRow(
+            dam_tag=dam.tag_number, dam_tags=tags_or_number(dam.id),
+            location_name=dam.location_name, species=dam.species.value,
+            calved_date=r["calved_date"], calving_outcome=outcome(r), calving_interval_days=r["interval"],
+            calf_tag=calf.tag_number if calf else None, calf_tags=tags_or_number(r["calf_id"]),
+            calf_sex=_enum_value(r["calf_sex"] or (calf.sex if calf else None)),
+            calf_status=_enum_value(calf.status) if calf else None,
+        ))
+    outcomes = [r.calving_outcome for r in out]
     summary = CalvingSummary(
-        total=len(records),
-        live=sum(o in (CalvingOutcome.LIVE_CALF, CalvingOutcome.ASSISTED_LIVE) for o in outcomes),
-        stillbirths=sum(o == CalvingOutcome.STILLBIRTH for o in outcomes),
-        assisted=sum(o in (CalvingOutcome.ASSISTED_LIVE, CalvingOutcome.ASSISTED_DEAD) for o in outcomes),
+        total=len(out),
+        live=sum(o in ("LIVE_CALF", "ASSISTED_LIVE") for o in outcomes),
+        stillbirths=sum(o == "STILLBIRTH" for o in outcomes),
+        assisted=sum(o in ("ASSISTED_LIVE", "ASSISTED_DEAD") for o in outcomes),
     )
-    rows = [
-        CalvingRow(
-            dam_tag=r.dam_tag, dam_tags=tags.get(r.dam_id, []),
-            location_name=r.location_name, species=r.species.value,
-            calved_date=r.actual_calving_date, calving_outcome=r.calving_outcome.name,
-            calving_interval_days=r.calving_interval_days,
-            calf_tag=r.calf_tag, calf_tags=tags.get(r.calf_id, []),
-            calf_sex=_enum_value(r.calf_sex), calf_status=_enum_value(r.calf_status),
-        )
-        for r in records
-    ]
-    return CalvingReport(summary=summary, rows=rows)
+    return CalvingReport(summary=summary, rows=out)
 
 
 # ---------- reproductive status ----------
