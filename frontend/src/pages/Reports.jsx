@@ -553,8 +553,10 @@ function hasData(result) {
 }
 
 function DetailPanel({ report, locations }) {
+  // allDates starts on: only the Calving and Abortions reports read it, and their history is sparse,
+  // so a 30-day window usually showed nothing. Untick it to apply the date range.
   const [filters, setFilters] = useState(() => ({
-    location: '', species: '', date: new Date(), horizon: 30, allDates: false, statuses: [],
+    location: '', species: '', date: new Date(), horizon: 30, allDates: true, statuses: [],
     range: { from: subDays(new Date(), 30), to: new Date() },
   }));
   const [state, setState] = useState({ status: 'idle', result: null, error: '' });

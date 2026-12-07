@@ -6,7 +6,8 @@ import pytest
 from conftest import FARM_ID, auth, category_id, make_daily_log, make_location, post_event
 from models import (
     AbortionStage, Animal, AnimalAcquisitionType, AnimalIdentifier, AnimalIdentifierType, AnimalSex,
-    AnimalStatus, CalvingOutcome, ReproductiveCycle, ReproductiveCycleStatus as CS, SpeciesType,
+    AnimalStatus, CalvingOutcome, ReproductiveCycle, ReproductiveCycleStatus as CS, ReproductiveEvent,
+    ReproductiveEventType, SpeciesType,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -133,7 +134,40 @@ async def test_calving_report_includes_daily_log_birth(client, db_session):
     # The same calving also entered as a cycle on the same date is not double counted.
     await cycle(db_session, dam, 1, actual_calving_date=date(2026, 11, 1),
                 calving_outcome=CalvingOutcome.LIVE_CALF, status=CS.CALVED)
-    assert (await get(client, "/api/reports/calving")).json()["summary"]["total"] == 1
+    body = (await get(client, "/api/reports/calving")).json()
+    assert body["summary"]["total"] == 1
+    assert body["rows"][0]["calf_tag"] == "KID-1"  # the cycle had no calf: the event's calf fills it
+
+
+async def test_calving_report_includes_standalone_and_unlinked_births(client, db_session):
+    """Reproduction-page CALVING events, and daily-log births saved before the dam was registered."""
+    cat = await category_id(db_session, CATTLE)
+    log = await make_daily_log(db_session, FARM_ID, date(2026, 10, 5))
+    r = await post_event(client, log, event_type="birth", species="cattle", count=1, category_id=cat,
+                         mother_tag="Late-Cow", offspring_tags="LC-CALF")
+    assert r.status_code == 200, r.text  # dam not registered yet: no 'mother' link
+    late = await animal(db_session, "LATE-COW")
+    cow = await animal(db_session, "SOLO")
+    db_session.add_all([
+        ReproductiveEvent(animal_id=cow, event_type=ReproductiveEventType.CALVING,
+                          event_date=date(2025, 2, 1), calving_outcome="stillbirth"),
+        ReproductiveEvent(animal_id=cow, event_type=ReproductiveEventType.CALVING,
+                          event_date=date(2026, 2, 1), calving_outcome="live"),
+        ReproductiveEvent(animal_id=late, event_type=ReproductiveEventType.CALVING,
+                          event_date=date(2026, 10, 5)),  # same calving as the daily-log birth
+        ReproductiveEvent(animal_id=cow, event_type=ReproductiveEventType.PD_TEST, event_date=date(2026, 5, 1)),
+    ])
+    await db_session.commit()
+
+    body = (await get(client, "/api/reports/calving")).json()
+    assert body["summary"] == {"total": 3, "live": 2, "stillbirths": 1, "assisted": 0}
+    rows = {(r["dam_tag"], r["calved_date"]): r for r in body["rows"]}
+    assert set(rows) == {("LATE-COW", "2026-10-05"), ("SOLO", "2026-02-01"), ("SOLO", "2025-02-01")}
+    assert rows[("LATE-COW", "2026-10-05")]["calf_tag"] == "LC-CALF"
+    assert rows[("LATE-COW", "2026-10-05")]["calving_outcome"] == "LIVE_CALF"
+    solo = rows[("SOLO", "2026-02-01")]
+    assert solo["calving_outcome"] == "LIVE_CALF" and solo["calving_interval_days"] == 365
+    assert solo["calf_tag"] is None and rows[("SOLO", "2025-02-01")]["calving_outcome"] == "STILLBIRTH"
 
 
 async def test_reproductive_status_report(client, db_session):

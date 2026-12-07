@@ -21,7 +21,8 @@ from auth import require_roles
 from database import get_db
 from models import (
     Animal, AnimalAcquisitionType, AnimalIdentifier, AnimalSex, AnimalStatus, CalvingOutcome, DailyLog,
-    Event, EventAnimalLink, EventType, Location, ReproductiveCycle, ReproductiveCycleStatus, SpeciesType,
+    Event, EventAnimalLink, EventType, Location, ReproductiveCycle, ReproductiveCycleStatus, ReproductiveEvent,
+    ReproductiveEventType, SpeciesType,
     User, UserRole,
 )
 
@@ -105,78 +106,137 @@ def _parse_species(species: Optional[str]) -> Optional[SpeciesType]:
         raise HTTPException(status_code=422, detail=f"Unknown species '{species}'. Use one of: {allowed}")
 
 
-def _calving_rows_from_sources(cycles, birth_links, offspring_by_event, tagged_calves):
-    """Merge the three places a calving is recorded into one list of plain dicts.
+# reproductive_events.calving_outcome is free text: the current API writes "live"/"stillbirth".
+_STANDALONE_OUTCOMES = {"live": CalvingOutcome.LIVE_CALF, "stillbirth": CalvingOutcome.STILLBIRTH}
+
+
+def _standalone_outcome(raw: Optional[str]) -> Optional[CalvingOutcome]:
+    """Map a reproductive_events outcome string to CalvingOutcome (None when blank/unrecognised)."""
+    key = (raw or "").strip().lower()
+    if key in _STANDALONE_OUTCOMES:
+        return _STANDALONE_OUTCOMES[key]
+    return next((m for m in CalvingOutcome if key in (m.value, m.name.lower())), None)
+
+
+def _calving_rows_from_sources(cycles, birth_links, offspring_by_event, standalone, tagged_calves):
+    """Merge the four places a calving is recorded into one list of plain dicts.
 
     1. reproductive_cycles with an actual_calving_date (abortions excluded, missing outcome kept);
-    2. daily-log BIRTH events: the 'mother' link is the dam, the event's 'offspring' links are calves;
-    3. calves whose animals.mother_tag resolves to a dam (birth_date, else BORN acquisition_date).
-    A calf already named by a cycle (calf_animal_id) is never repeated, and a daily-log/tagged row
-    is skipped when the same dam already has a cycle calving on that date.
+    2. daily-log BIRTH events: the dam is the 'mother' link (or, when the event has none, its
+       mother_tag resolved to a registered female); the event's 'offspring' links are the calves;
+    3. standalone reproductive_events CALVING rows (Reproduction page), which carry no calf;
+    4. calves whose animals.mother_tag resolves to a dam (birth_date, else BORN acquisition_date).
+    Sources are taken in that order. A calf is reported once. A later source is skipped for a
+    dam/date an earlier source already covers, but its calf fills a calf-less row of that dam/date.
     """
-    rows, cycle_calves, cycle_days, seen_calves, calfless = [], set(), set(), set(), {}
+    rows, covered, seen_calves, calfless = [], set(), set(), {}
+
+    def add(row) -> None:
+        rows.append(row)
+        if row["calf_id"] is None:
+            calfless.setdefault((row["dam_id"], row["calved_date"]), row)
+        else:
+            seen_calves.add(row["calf_id"])
+
     for c in cycles:
-        rows.append(dict(dam_id=c.animal_id, calved_date=c.actual_calving_date, outcome=c.calving_outcome,
-                         interval=c.calving_interval_days, calf_id=c.calf_animal_id, calf_sex=c.calf_sex,
-                         order=(0, c.id)))
-        if c.calf_animal_id:
-            cycle_calves.add(c.calf_animal_id)
-        cycle_days.add((c.animal_id, c.actual_calving_date))
-    seen_calves |= cycle_calves
+        add(dict(dam_id=c.animal_id, calved_date=c.actual_calving_date, outcome=c.calving_outcome,
+                 interval=c.calving_interval_days, calf_id=c.calf_animal_id, calf_sex=c.calf_sex,
+                 order=(0, c.id)))
+    covered |= {(r["dam_id"], r["calved_date"]) for r in rows}
+    log_days = set()
     for event_id, dam_id, log_date in birth_links:
-        if (dam_id, log_date) in cycle_days:
-            continue
         calves = [cid for cid in offspring_by_event.get(event_id, []) if cid not in seen_calves]
+        if (dam_id, log_date) in covered:  # a cycle already has this calving: lend it the calf if it has none
+            if calves and (dam_id, log_date) in calfless:
+                calfless.pop((dam_id, log_date))["calf_id"] = calves[0]
+                seen_calves.add(calves[0])
+            continue
+        log_days.add((dam_id, log_date))
         for calf_id in calves or [None]:
-            row = dict(dam_id=dam_id, calved_date=log_date, outcome=None, interval=None, calf_id=calf_id,
-                       calf_sex=None, order=(1, event_id))
-            rows.append(row)
-            if calf_id is None:
-                calfless[(dam_id, log_date)] = row
-            else:
-                seen_calves.add(calf_id)
+            add(dict(dam_id=dam_id, calved_date=log_date, outcome=None, interval=None, calf_id=calf_id,
+                     calf_sex=None, order=(1, event_id)))
+    covered |= log_days
+    for event_id, dam_id, event_date, outcome in standalone:
+        if (dam_id, event_date) in covered:
+            continue
+        covered.add((dam_id, event_date))
+        add(dict(dam_id=dam_id, calved_date=event_date, outcome=outcome, interval=None, calf_id=None,
+                 calf_sex=None, order=(2, event_id)))
     for calf_id, dam_id, born in tagged_calves:
-        if calf_id in seen_calves or (dam_id, born) in cycle_days:
+        if calf_id in seen_calves:
             continue
-        seen_calves.add(calf_id)
-        if (dam_id, born) in calfless:  # the daily-log birth had no offspring link: attach this calf
+        if (dam_id, born) in calfless:  # same calving recorded without a calf: attach this one
             calfless.pop((dam_id, born))["calf_id"] = calf_id
-            continue
-        rows.append(dict(dam_id=dam_id, calved_date=born, outcome=None, interval=None, calf_id=calf_id,
-                         calf_sex=None, order=(2, calf_id)))
+            seen_calves.add(calf_id)
+        elif (dam_id, born) not in covered:
+            add(dict(dam_id=dam_id, calved_date=born, outcome=None, interval=None, calf_id=calf_id,
+                     calf_sex=None, order=(3, calf_id)))
     return rows
 
 
-async def _resolve_tagged_calves(db: AsyncSession):
-    """(calf_id, dam_id, birth date) for calves whose mother_tag names a registered female.
+async def _females_by_tag(db: AsyncSession, tags) -> Dict[tuple, list]:
+    """Registered females keyed by (trimmed lower-case tag, species), for the given tags."""
+    wanted = {t.strip().lower() for t in tags if t and t.strip()}
+    if not wanted:
+        return {}
+    by_tag: Dict[tuple, list] = {}
+    for d in (await db.execute(
+        select(Animal.id, Animal.tag_number, Animal.species, Animal.location_id)
+        .where(func.lower(func.trim(Animal.tag_number)).in_(wanted), Animal.sex == AnimalSex.FEMALE)
+        .order_by(Animal.id)
+    )).all():
+        by_tag.setdefault((d.tag_number.strip().lower(), d.species), []).append(d)
+    return by_tag
 
-    Tags compare trimmed and case-insensitively within the calf's species; a dam at the calf's
-    location wins, otherwise a single same-species match is used (ambiguous tags are skipped).
-    """
+
+def _pick_dam(by_tag, tag, species, location_id, exclude_id=None) -> Optional[int]:
+    """Same species; a female at `location_id` wins, else a single match (ambiguous -> None)."""
+    candidates = [d for d in by_tag.get((tag.strip().lower(), species), []) if d.id != exclude_id]
+    local = [d for d in candidates if d.location_id == location_id]
+    match = local[0] if local else (candidates[0] if len(candidates) == 1 else None)
+    return match.id if match else None
+
+
+async def _resolve_tagged_calves(db: AsyncSession):
+    """(calf_id, dam_id, birth date) for calves whose mother_tag names a registered female."""
     calves = (await db.execute(
         select(Animal.id, Animal.mother_tag, Animal.species, Animal.location_id, Animal.birth_date,
                Animal.acquisition_type, Animal.acquisition_date)
         .where(Animal.mother_tag.isnot(None), func.trim(Animal.mother_tag) != "")
     )).all()
-    if not calves:
-        return []
-    wanted = {c.mother_tag.strip().lower() for c in calves}
-    dams = (await db.execute(
-        select(Animal.id, Animal.tag_number, Animal.species, Animal.location_id)
-        .where(func.lower(func.trim(Animal.tag_number)).in_(wanted), Animal.sex == AnimalSex.FEMALE)
-        .order_by(Animal.id)
-    )).all()
-    by_tag: Dict[tuple, list] = {}
-    for d in dams:
-        by_tag.setdefault((d.tag_number.strip().lower(), d.species), []).append(d)
+    by_tag = await _females_by_tag(db, [c.mother_tag for c in calves])
     out = []
     for c in calves:
         born = c.birth_date or (c.acquisition_date if c.acquisition_type == AnimalAcquisitionType.BORN else None)
-        candidates = [d for d in by_tag.get((c.mother_tag.strip().lower(), c.species), []) if d.id != c.id]
-        local = [d for d in candidates if d.location_id == c.location_id]
-        match = local[0] if local else (candidates[0] if len(candidates) == 1 else None)
-        if born and match:
-            out.append((c.id, match.id, born))
+        dam_id = _pick_dam(by_tag, c.mother_tag, c.species, c.location_id, exclude_id=c.id)
+        if born and dam_id:
+            out.append((c.id, dam_id, born))
+    return out
+
+
+async def _resolve_unlinked_births(db: AsyncSession, births):
+    """(event_id, dam_id, log_date) for BIRTH events with a mother_tag but no active 'mother' link.
+
+    Covers births saved before the dam was registered, or whose link sync was skipped. The text is
+    split on commas like the daily-log sync does; each tag resolves as in _pick_dam.
+    """
+    link = EventAnimalLink
+    linked = select(link.event_id).where(link.role == "mother", link.is_active.is_(True),
+                                         link.event_id.isnot(None))
+    events = (await db.execute(
+        select(Event.id, Event.mother_tag, Event.species, DailyLog.log_date, DailyLog.location_id)
+        .join(DailyLog, DailyLog.id == Event.daily_log_id)
+        .where(Event.id.in_(births), Event.mother_tag.isnot(None), func.trim(Event.mother_tag) != "",
+               Event.id.not_in(linked))
+        .order_by(Event.id)
+    )).all()
+    tags_by_event = {e.id: [t for t in e.mother_tag.split(",") if t.strip()] for e in events}
+    by_tag = await _females_by_tag(db, [t for tags in tags_by_event.values() for t in tags])
+    out = []
+    for e in events:
+        for dam_id in dict.fromkeys(_pick_dam(by_tag, t, e.species, e.location_id) for t in tags_by_event[e.id]):
+            if dam_id:
+                out.append((e.id, dam_id, e.log_date))
     return out
 
 
@@ -200,7 +260,8 @@ async def calving_report(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles(*_ANY_ROLE)),
 ):
-    """Calvings from cycles, daily-log BIRTH events and dam-linked calves (see _calving_rows_from_sources).
+    """Calvings from cycles, daily-log BIRTH events, standalone CALVING events and dam-linked calves
+    (see _calving_rows_from_sources).
 
     Location/species filter on the dam's current record. All of a dam's calvings are loaded before the
     date filter so a missing interval can be derived from a calving outside the requested range.
@@ -224,6 +285,17 @@ async def calving_report(
         .where(link.event_id.in_(births), link.role == "mother", link.is_active.is_(True))
         .order_by(link.event_id, link.animal_id)
     )).all()
+    birth_links = sorted([tuple(r) for r in birth_links] + await _resolve_unlinked_births(db, births))
+    standalone = []
+    for event_id, dam_id, event_date, raw in (await db.execute(
+        select(ReproductiveEvent.id, ReproductiveEvent.animal_id, ReproductiveEvent.event_date,
+               ReproductiveEvent.calving_outcome)
+        .where(ReproductiveEvent.event_type == ReproductiveEventType.CALVING)
+        .order_by(ReproductiveEvent.id)
+    )).all():
+        outcome = _standalone_outcome(raw)
+        if outcome != CalvingOutcome.ABORTION:
+            standalone.append((event_id, dam_id, event_date, outcome))
     offspring_by_event: Dict[int, List[int]] = {}
     for event_id, calf_id in (await db.execute(
         select(link.event_id, link.animal_id)
@@ -233,7 +305,7 @@ async def calving_report(
         offspring_by_event.setdefault(event_id, []).append(calf_id)
     tagged_calves = await _resolve_tagged_calves(db)
 
-    rows = _calving_rows_from_sources(cycles, birth_links, offspring_by_event, tagged_calves)
+    rows = _calving_rows_from_sources(cycles, birth_links, offspring_by_event, standalone, tagged_calves)
     _fill_intervals(rows)
 
     animal_ids = {r["dam_id"] for r in rows} | {r["calf_id"] for r in rows if r["calf_id"]}
