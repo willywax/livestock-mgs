@@ -1,4 +1,14 @@
 # Deployment
+## Verified release: 2026-12-08 - abortion and reproductive-status reports
+- Default branch `main` fast-forwarded and pushed to application release commit `39f57f1`, including fixes `b46f433` and `86c8dc4` and the preceding calving-report changes.
+- Built from a clean Git archive; backend `shamba-backend-39f57f1` and frontend `srcstock-39f57f1` serve 100% of traffic in `elitagroup`, `us-central1`. Runtime configuration retained.
+- Successful Cloud Builds: backend `a93af3b0-c080-4efb-b350-3a9f8eda2c14`, frontend `9cb2b7e2-3fbf-45b7-b379-c4a08f9b6306`. Images tagged `39f57f1`.
+- No new migrations required: models, startup DDL, and migration files are unchanged from deployed `db6f624`; the existing migrations were applied earlier today.
+- Validation: 255 isolated backend tests, 35 frontend tests, syntax lint, import check, and frontend production build passed. Existing deprecation and React hook warnings remain.
+- Before deployment, the new reproductive-status report ran successfully against live PostgreSQL in a READ ONLY transaction, rolled back afterward, for Nyigoti, Sirori, and Buhemba.
+- Live checks: API OpenAPI exposes status_source and abortion count fields; frontend HTML and main JavaScript return HTTP 200; deployed bundle includes OVERDUE. Authenticated browser workflows remain unverified.
+- Rollback traffic targets: `shamba-backend-db6f624` and `srcstock-db6f624`.
+
 ## Verified release: 2026-12-08 - calving report fixes
 - Application commit `db6f624` built from a clean Git archive and deployed to `elitagroup`, `us-central1`.
 - Backend `shamba-backend-db6f624` and frontend `srcstock-db6f624` serve 100% of traffic. Runtime configuration retained; images tagged `db6f624`.
