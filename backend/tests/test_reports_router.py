@@ -1,5 +1,5 @@
 """Reproduction reports (/api/reports/calving, /reproductive-status, /abortions). SQLite in-memory."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -12,6 +12,14 @@ from models import (
 
 pytestmark = pytest.mark.asyncio
 CATTLE = SpeciesType.CATTLE
+TODAY = date(2026, 12, 8)
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    """Pin the reproductive-status report's 'today' so CALVED/OVERDUE windows are deterministic."""
+    import reports_router
+    monkeypatch.setattr(reports_router, "_today", lambda: TODAY)
 
 
 async def animal(db, tag, sex=AnimalSex.FEMALE, species=CATTLE, loc=FARM_ID, **kw):
@@ -179,17 +187,18 @@ async def test_reproductive_status_report(client, db_session):
     # A: older OPEN cycle then newer PREGNANT cycle -> latest wins
     await cycle(db_session, cows["A"], 1, status=CS.OPEN, created_at=t(1))
     await cycle(db_session, cows["A"], 2, status=CS.PREGNANT, created_at=t(2),
-                expected_calving_date=date(2024, 9, 1), calving_interval_days=400)
+                expected_calving_date=date(2027, 1, 1), calving_interval_days=400)
     await cycle(db_session, cows["B"], 1, status=CS.SERVED)
     await cycle(db_session, cows["C"], 1, status=CS.CALVED)
     # D has no cycle -> unknown
 
     body = (await get(client, "/api/reports/reproductive-status")).json()
     assert body["summary"]["total"] == 4  # females only
-    assert body["summary"]["by_status"] == {"OPEN": 0, "SERVED": 1, "PREGNANT": 1, "CALVED": 1, "ABORTED": 0, "unknown": 1}
+    assert body["summary"]["by_status"] == {"OPEN": 0, "SERVED": 1, "PREGNANT": 1, "CALVED": 1, "ABORTED": 0, "OVERDUE": 0,
+                                            "unknown": 1}
     assert [r["tag_number"] for r in body["rows"]] == ["A", "B", "C", "D"]
     a = body["rows"][0]
-    assert a["cycle_status"] == "PREGNANT" and a["expected_calving_date"] == "2024-09-01"
+    assert a["cycle_status"] == "PREGNANT" and a["expected_calving_date"] == "2027-01-01"
     assert a["calving_interval_days"] == 400 and a["tags"] == [{"id_type": "BRANDING_MARK", "id_value": "BR"}]
     assert body["rows"][3]["cycle_status"] is None
 
@@ -214,7 +223,7 @@ async def test_reproductive_status_filter_uses_animal_state_without_cycles(clien
 
     body = (await get(client, "/api/reports/reproductive-status")).json()
     assert body["summary"]["by_status"] == {"OPEN": 2, "SERVED": 1, "PREGNANT": 1, "CALVED": 0, "ABORTED": 0,
-                                            "unknown": 1}
+                                            "OVERDUE": 0, "unknown": 1}
     status = {r["tag_number"]: (r["cycle_status"], r["status_source"]) for r in body["rows"]}
     assert status == {"P": ("PREGNANT", "animal"), "O": ("OPEN", "animal"), "K2": ("OPEN", "animal"),
                       "U": (None, None), "MUM": ("SERVED", "cycle")}
@@ -234,6 +243,89 @@ async def test_reproductive_status_calved_from_daily_log_birth(client, db_sessio
     rows = (await get(client, "/api/reports/reproductive-status?status=CALVED")).json()["rows"]
     assert [(r["tag_number"], r["last_calving_date"]) for r in rows] == [("MUM", "2026-11-01")]
     assert (await get(client, "/api/reports/reproductive-status?status=PREGNANT")).json()["rows"] == []
+
+
+def at(d):
+    return datetime(d.year, d.month, d.day, 9, tzinfo=timezone.utc)
+
+
+async def statuses(client, query=""):
+    body = (await get(client, f"/api/reports/reproductive-status{query}")).json()
+    return {r["tag_number"]: (r["cycle_status"], r["status_source"]) for r in body["rows"]}, body
+
+
+async def test_reproductive_status_most_recent_source_wins(client, db_session):
+    # Cycle older than the animal record's latest date -> animal wins (calved since the PREGNANT cycle).
+    a = await animal(db_session, "OLDCYC", reproductive_status="open", last_calving_date=date(2026, 11, 1))
+    await cycle(db_session, a, 1, status=CS.PREGNANT, expected_calving_date=date(2026, 11, 5),
+                created_at=at(date(2026, 1, 1)), updated_at=at(date(2026, 1, 1)))
+    # Cycle updated after the animal's last PD -> cycle wins.
+    b = await animal(db_session, "NEWCYC", reproductive_status="pregnant", months_pregnant=3,
+                     last_pd_date=date(2026, 6, 1))
+    await cycle(db_session, b, 1, status=CS.SERVED, created_at=at(date(2026, 1, 1)), updated_at=at(date(2026, 12, 1)))
+    # Same day -> the cycle keeps precedence.
+    c = await animal(db_session, "TIE", reproductive_status="open", last_pd_date=date(2026, 12, 1))
+    await cycle(db_session, c, 1, status=CS.ABORTED, updated_at=at(date(2026, 12, 1)))
+    # Latest cycle is chosen by updated_at, not created_at.
+    d = await animal(db_session, "TWO")
+    await cycle(db_session, d, 1, status=CS.SERVED, created_at=at(date(2026, 1, 1)), updated_at=at(date(2026, 12, 2)))
+    await cycle(db_session, d, 2, status=CS.OPEN, created_at=at(date(2026, 2, 1)), updated_at=at(date(2026, 2, 1)))
+
+    rows, _ = await statuses(client)
+    assert rows == {"OLDCYC": ("CALVED", "animal"), "NEWCYC": ("SERVED", "cycle"), "TIE": ("ABORTED", "cycle"),
+                    "TWO": ("SERVED", "cycle")}
+
+
+async def test_reproductive_status_overdue(client, db_session):
+    # Animal record: PD 2026-01-01 at 2 months -> expected 2026-01-01 + 283 - 60 days = 2026-08-12 (>30 days past).
+    await animal(db_session, "LATE", reproductive_status="pregnant", months_pregnant=2, last_pd_date=date(2026, 1, 1))
+    # Sheep/goat use 150 days: PD 2026-05-01 at 1 month -> 2026-08-29 -> overdue.
+    await animal(db_session, "EWE", species=SpeciesType.SHEEP, reproductive_status="pregnant", months_pregnant=1,
+                 last_pd_date=date(2026, 5, 1))
+    # 2026-11-08 + 30 = 2026-12-08: exactly 30 days past is not yet overdue.
+    await animal(db_session, "EDGE", reproductive_status="pregnant", months_pregnant=0,
+                 last_pd_date=date(2026, 11, 8) - timedelta(days=283))
+    # No months_pregnant -> no expected date -> stays PREGNANT.
+    await animal(db_session, "NOMONTHS", reproductive_status="pregnant", last_pd_date=date(2025, 1, 1))
+    # Cycle source uses the cycle's expected date.
+    cyc = await animal(db_session, "CYC")
+    await cycle(db_session, cyc, 1, status=CS.PREGNANT, expected_calving_date=date(2026, 10, 1))
+    soon = await animal(db_session, "CYCSOON")
+    await cycle(db_session, soon, 1, status=CS.PREGNANT, expected_calving_date=date(2026, 11, 20))
+    # Calved since the estimated conception (cycle newer than the animal record) -> not overdue.
+    done = await animal(db_session, "CALVEDSINCE", last_calving_date=date(2026, 9, 5), reproductive_status="open")
+    await cycle(db_session, done, 1, status=CS.PREGNANT, expected_calving_date=date(2026, 9, 1),
+                updated_at=at(date(2026, 12, 1)))
+
+    rows, body = await statuses(client)
+    assert {t: s for t, (s, _) in rows.items()} == {
+        "LATE": "OVERDUE", "EWE": "OVERDUE", "EDGE": "PREGNANT", "NOMONTHS": "PREGNANT", "CYC": "OVERDUE",
+        "CYCSOON": "PREGNANT", "CALVEDSINCE": "PREGNANT"}
+    assert body["summary"]["by_status"]["OVERDUE"] == 3 and body["summary"]["by_status"]["PREGNANT"] == 4
+    late = next(r for r in body["rows"] if r["tag_number"] == "LATE")
+    assert late["expected_calving_date"] == "2026-08-12"
+    only, body = await statuses(client, "?status=overdue")
+    assert set(only) == {"LATE", "EWE", "CYC"} and body["summary"]["total"] == 3
+    assert set((await statuses(client, "?status=PREGNANT"))[0]) == {"EDGE", "NOMONTHS", "CYCSOON", "CALVEDSINCE"}
+
+
+async def test_reproductive_status_calved_window(client, db_session):
+    window = 90
+    await animal(db_session, "DAY90", reproductive_status="open", last_calving_date=TODAY - timedelta(days=window))
+    await animal(db_session, "DAY91", reproductive_status="open", last_calving_date=TODAY - timedelta(days=window + 1))
+    await animal(db_session, "PDAFTER", reproductive_status="open", last_calving_date=TODAY - timedelta(days=10),
+                 last_pd_date=TODAY - timedelta(days=2))
+    old = await animal(db_session, "CYCOLD")
+    await cycle(db_session, old, 1, status=CS.CALVED, actual_calving_date=date(2026, 6, 1))
+    new = await animal(db_session, "CYCNEW")
+    await cycle(db_session, new, 1, status=CS.CALVED, actual_calving_date=date(2026, 11, 1))
+
+    rows, _ = await statuses(client)
+    assert rows == {"DAY90": ("CALVED", "animal"), "DAY91": ("OPEN", "animal"), "PDAFTER": ("OPEN", "animal"),
+                    "CYCOLD": ("OPEN", "cycle"), "CYCNEW": ("CALVED", "cycle")}
+    import reports_router
+    assert reports_router.CALVED_WINDOW_DAYS == window
+
 
 async def test_abortions_report(client, db_session):
     cow = await animal(db_session, "AB1")

@@ -21,7 +21,8 @@ import { EVENT_TYPES, SPECIES_CONFIG } from '../lib/utils';
 
 // ---------------------------------------------------------------- helpers
 const SPECIES = { cattle: 'Cattle', sheep: 'Sheep', goat: 'Goats' };
-const CYCLE_STATUSES = ['OPEN', 'SERVED', 'PREGNANT', 'CALVED', 'ABORTED'];
+// OVERDUE is report-only (pregnant, expected calving more than 30 days past); the rest are cycle statuses.
+const CYCLE_STATUSES = ['OPEN', 'SERVED', 'PREGNANT', 'OVERDUE', 'CALVED', 'ABORTED'];
 const pretty = (v) => (v ? String(v).replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase()) : '—');
 const dash = (v) => (v === null || v === undefined || v === '' ? '—' : v);
 const money = (v) => (v === null || v === undefined ? '—' : `TZS ${Number(v).toLocaleString()}`);

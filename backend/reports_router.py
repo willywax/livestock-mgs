@@ -9,7 +9,7 @@ Enum output: calving_outcome (plus UNKNOWN when no outcome is recorded), cycle_s
 (LIVE_CALF, OPEN, EID ...) as in the report spec; species, sex, calf_status and abortion_stage
 use the API values (cattle, female, active, early ...) like the rest of the API.
 """
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -387,7 +387,19 @@ class ReproStatusReport(BaseModel):
     rows: List[ReproStatusRow]
 
 
-def _parse_status_list(raw: Optional[str]) -> List[ReproductiveCycleStatus]:
+# Report-only statuses: the cycle enum members plus OVERDUE (never stored, so the PG enum is unchanged).
+REPORT_STATUSES = [s.name for s in ReproductiveCycleStatus] + ["OVERDUE"]
+CALVED_WINDOW_DAYS = 90  # CALVED for this many days after the calving (no PD since), then OPEN
+OVERDUE_GRACE_DAYS = 30  # PREGNANT past the expected calving date by more than this -> OVERDUE
+REPORT_GESTATION_DAYS = {SpeciesType.CATTLE: 283, SpeciesType.SHEEP: 150, SpeciesType.GOAT: 150}
+
+
+def _today() -> date:
+    """Ranch-local date (UTC+03:00, as the status board uses); tests monkeypatch this."""
+    return datetime.now(timezone(timedelta(hours=3))).date()
+
+
+def _parse_status_list(raw: Optional[str]) -> List[str]:
     if not raw or not raw.strip():
         return []
     parsed = []
@@ -395,47 +407,85 @@ def _parse_status_list(raw: Optional[str]) -> List[ReproductiveCycleStatus]:
         part = part.strip().upper()
         if not part:
             continue
-        try:
-            parsed.append(ReproductiveCycleStatus[part])
-        except KeyError:
-            allowed = ", ".join(s.name for s in ReproductiveCycleStatus)
-            raise HTTPException(status_code=400, detail=f"Invalid status '{part}'. Allowed: {allowed}")
+        if part not in REPORT_STATUSES:
+            raise HTTPException(status_code=400,
+                                detail=f"Invalid status '{part}'. Allowed: {', '.join(REPORT_STATUSES)}")
+        parsed.append(part)
     return parsed
 
 
-def _status_from_animal(reproductive_status, last_calving_date, last_pd_date) -> Optional[ReproductiveCycleStatus]:
-    """Status for a female with no cycle, from the fields daily-log and Reproduction-page events keep.
+def _as_date(value) -> Optional[date]:
+    return value.date() if isinstance(value, datetime) else value
 
-    'pregnant' -> PREGNANT; 'open' -> CALVED when she has calved and no PD since, else OPEN;
-    anything else (unknown) -> None.
+
+def _effective_status(r, today: date):
+    """(status name or None, source 'cycle'|'animal'|None, expected calving date) for one female.
+
+    1. Precedence: the latest cycle (by updated_at) against the animal record, dated by
+       max(last_pd_date, last_calving_date); the more recent wins, a tie keeps the cycle. A female
+       with no cycle uses her animal record. Animal 'pregnant' -> PREGNANT, 'open' -> OPEN/CALVED.
+    2. CALVED lasts CALVED_WINDOW_DAYS after the calving with no PD since, then reads OPEN.
+    3. PREGNANT turns OVERDUE when the expected calving date (the cycle's, when the cycle is the
+       source, else last_pd_date + gestation - months_pregnant * 30) is more than
+       OVERDUE_GRACE_DAYS past and she has not calved since the estimated conception.
     """
-    value = (reproductive_status or "").strip().lower()
-    if value == "pregnant":
-        return ReproductiveCycleStatus.PREGNANT
-    if value == "open":
-        if last_calving_date and (last_pd_date is None or last_pd_date <= last_calving_date):
-            return ReproductiveCycleStatus.CALVED
-        return ReproductiveCycleStatus.OPEN
-    return None
+    animal_value = (r.reproductive_status or "").strip().lower()
+    animal_status = {"pregnant": "PREGNANT", "open": "OPEN"}.get(animal_value)
+    animal_day = max([d for d in (r.last_pd_date, r.last_calving_date) if d], default=None)
+    cycle_day = _as_date(r.cycle_updated_at)
+    if r.cycle_status is not None and (animal_status is None or animal_day is None or (
+            cycle_day is not None and cycle_day >= animal_day)):
+        status, source = r.cycle_status.name, "cycle"
+    elif animal_status is not None:
+        status, source = animal_status, "animal"
+    else:
+        return None, None, None
+
+    gestation = REPORT_GESTATION_DAYS.get(r.species)
+    expected = None
+    if source == "cycle" and r.expected_calving_date:
+        expected = r.expected_calving_date
+    elif r.last_pd_date and r.months_pregnant is not None and gestation:
+        expected = r.last_pd_date + timedelta(days=gestation - r.months_pregnant * 30)
+
+    if status in ("OPEN", "CALVED"):
+        calved = (r.cycle_calving_date if source == "cycle" else None) or r.last_calving_date
+        recent = calved is not None and (today - calved).days <= CALVED_WINDOW_DAYS and (
+            r.last_pd_date is None or r.last_pd_date <= calved)
+        if status == "CALVED" and calved is not None and not recent:
+            status = "OPEN"
+        elif status == "OPEN" and source == "animal" and recent:
+            status = "CALVED"
+    elif status == "PREGNANT" and expected is not None and (today - expected).days > OVERDUE_GRACE_DAYS:
+        conceived = expected - timedelta(days=gestation) if gestation else None
+        if r.last_calving_date is None or (conceived is not None and r.last_calving_date < conceived):
+            status = "OVERDUE"
+    return status, source, expected if status in ("PREGNANT", "OVERDUE") or source == "cycle" else None
 
 
 @reports_router.get("/reproductive-status", response_model=ReproStatusReport)
 async def reproductive_status_report(
     location_id: Optional[int] = None,
     species: Optional[SpeciesType] = None,
-    status: Optional[str] = Query(None, description="Comma-separated cycle statuses, e.g. OPEN,PREGNANT"),
+    status: Optional[str] = Query(None, description="Comma-separated statuses, e.g. OPEN,PREGNANT,OVERDUE"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles(*_ANY_ROLE)),
 ):
+    """Every female with an effective status (see _effective_status); the status filter and
+    summary.by_status use that status."""
     statuses = _parse_status_list(status)
     rc = ReproductiveCycle
-    # Latest cycle per animal (created_at DESC, id as tiebreak); portable replacement for LATERAL.
+    # Latest cycle per animal (updated_at DESC, falling back to created_at; id as tiebreak);
+    # portable replacement for LATERAL.
     latest = (
         select(
             rc.animal_id.label("animal_id"), rc.calving_interval_days.label("calving_interval_days"),
             rc.status.label("status"), rc.expected_calving_date.label("expected_calving_date"),
+            rc.actual_calving_date.label("actual_calving_date"),
+            func.coalesce(rc.updated_at, rc.created_at).label("changed_at"),
             func.row_number().over(
-                partition_by=rc.animal_id, order_by=(rc.created_at.desc(), rc.id.desc())
+                partition_by=rc.animal_id,
+                order_by=(func.coalesce(rc.updated_at, rc.created_at).desc(), rc.id.desc()),
             ).label("rn"),
         ).subquery()
     )
@@ -445,7 +495,8 @@ async def reproductive_status_report(
             Animal.months_pregnant, Animal.lifetime_calvings, Animal.reproductive_status,
             Location.name.label("location_name"),
             latest.c.calving_interval_days, latest.c.status.label("cycle_status"),
-            latest.c.expected_calving_date,
+            latest.c.expected_calving_date, latest.c.actual_calving_date.label("cycle_calving_date"),
+            latest.c.changed_at.label("cycle_updated_at"),
         )
         .select_from(Animal)
         .outerjoin(latest, and_(latest.c.animal_id == Animal.id, latest.c.rn == 1))
@@ -457,29 +508,27 @@ async def reproductive_status_report(
         query = query.where(Animal.location_id == location_id)
     if species is not None:
         query = query.where(Animal.species == species)
-    # The latest cycle's status wins; a female with no cycle (most of the herd, recorded through the
-    # daily log) takes it from her animal record. The status filter applies to that effective status.
+    today = _today()
     records = []
     for r in (await db.execute(query)).all():
-        effective = r.cycle_status or _status_from_animal(r.reproductive_status, r.last_calving_date, r.last_pd_date)
-        source = "cycle" if r.cycle_status is not None else ("animal" if effective is not None else None)
+        effective, source, expected = _effective_status(r, today)
         if not statuses or effective in statuses:
-            records.append((r, effective, source))
+            records.append((r, effective, source, expected))
 
-    tags = await _tags_by_animal(db, [r.id for r, _, _ in records])
-    by_status = {s.name: 0 for s in ReproductiveCycleStatus}
+    tags = await _tags_by_animal(db, [r.id for r, _, _, _ in records])
+    by_status = {name: 0 for name in REPORT_STATUSES}
     by_status["unknown"] = 0
-    for _, effective, _ in records:
-        by_status[effective.name if effective is not None else "unknown"] += 1
+    for _, effective, _, _ in records:
+        by_status[effective or "unknown"] += 1
     rows = [
         ReproStatusRow(
             tag_number=r.tag_number, tags=tags.get(r.id, []), location_name=r.location_name,
-            species=r.species.value, cycle_status=_enum_name(effective), status_source=source,
+            species=r.species.value, cycle_status=effective, status_source=source,
             last_calving_date=r.last_calving_date, calving_interval_days=r.calving_interval_days,
             lifetime_calvings=r.lifetime_calvings, months_pregnant=r.months_pregnant,
-            last_pd_date=r.last_pd_date, expected_calving_date=r.expected_calving_date,
+            last_pd_date=r.last_pd_date, expected_calving_date=expected,
         )
-        for r, effective, source in records
+        for r, effective, source, expected in records
     ]
     return ReproStatusReport(summary=ReproStatusSummary(total=len(records), by_status=by_status), rows=rows)
 
