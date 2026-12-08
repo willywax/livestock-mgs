@@ -200,6 +200,41 @@ async def test_reproductive_status_report(client, db_session):
     assert (await get(client, "/api/reports/reproductive-status?status=BOGUS")).status_code == 400
 
 
+
+async def test_reproductive_status_filter_uses_animal_state_without_cycles(client, db_session):
+    """Females with no cycle take their status from the animal record (kept by daily-log and
+    Reproduction-page events), so filtering by status finds them."""
+    await animal(db_session, "P", reproductive_status="pregnant", months_pregnant=4, last_pd_date=date(2026, 9, 1))
+    await animal(db_session, "O", reproductive_status="open", last_pd_date=date(2026, 9, 1))
+    await animal(db_session, "K2", reproductive_status="open", last_calving_date=date(2025, 1, 1),
+                 last_pd_date=date(2025, 6, 1))  # PD after the calving found her open again
+    await animal(db_session, "U")  # default 'unknown'
+    mum = await animal(db_session, "MUM", reproductive_status="pregnant")
+    await cycle(db_session, mum, 1, status=CS.SERVED)  # a cycle, when present, still wins
+
+    body = (await get(client, "/api/reports/reproductive-status")).json()
+    assert body["summary"]["by_status"] == {"OPEN": 2, "SERVED": 1, "PREGNANT": 1, "CALVED": 0, "ABORTED": 0,
+                                            "unknown": 1}
+    status = {r["tag_number"]: (r["cycle_status"], r["status_source"]) for r in body["rows"]}
+    assert status == {"P": ("PREGNANT", "animal"), "O": ("OPEN", "animal"), "K2": ("OPEN", "animal"),
+                      "U": (None, None), "MUM": ("SERVED", "cycle")}
+    for q, want in (("PREGNANT", ["P"]), ("OPEN", ["K2", "O"]), ("pregnant,open", ["K2", "O", "P"])):
+        rows = (await get(client, f"/api/reports/reproductive-status?status={q}")).json()["rows"]
+        assert [r["tag_number"] for r in rows] == want, q
+
+
+async def test_reproductive_status_calved_from_daily_log_birth(client, db_session):
+    await animal(db_session, "MUM", reproductive_status="pregnant", months_pregnant=8,
+                 last_pd_date=date(2026, 3, 1))
+    cat = await category_id(db_session, CATTLE)
+    log = await make_daily_log(db_session, FARM_ID, date(2026, 11, 1))
+    r = await post_event(client, log, event_type="birth", species="cattle", count=1, category_id=cat,
+                         mother_tag="MUM", offspring_tags="KID-1")
+    assert r.status_code == 200 and not r.json()["sync_warnings"], r.text
+    rows = (await get(client, "/api/reports/reproductive-status?status=CALVED")).json()["rows"]
+    assert [(r["tag_number"], r["last_calving_date"]) for r in rows] == [("MUM", "2026-11-01")]
+    assert (await get(client, "/api/reports/reproductive-status?status=PREGNANT")).json()["rows"] == []
+
 async def test_abortions_report(client, db_session):
     cow = await animal(db_session, "AB1")
     cow2 = await animal(db_session, "AB2", species=SpeciesType.SHEEP)
@@ -220,3 +255,50 @@ async def test_abortions_report(client, db_session):
     ranged = (await get(client, "/api/reports/abortions?date_from=2024-04-01&date_to=2024-04-30")).json()
     assert ranged["summary"]["total"] == 1 and ranged["rows"][0]["species"] == "sheep"
     assert (await get(client, "/api/reports/abortions?species=cattle")).json()["summary"]["total"] == 2
+
+
+async def test_abortions_report_includes_daily_log_and_standalone(client, db_session):
+    """Abortions recorded in the daily log (tagged, untagged count-only, dam registered later) and on
+    the Reproduction page are reported, dated by the abortion day; duplicates of a cycle are not."""
+    other_loc = await make_location(db_session, "Other")
+    mum = await animal(db_session, "MUM")
+    log = await make_daily_log(db_session, FARM_ID, date(2026, 11, 2))
+    r = await post_event(client, log, event_type="abortion", species="cattle", count=1, is_stock_event=False,
+                         abortion_stage="mid", mother_tag="MUM", notes="seen by vet")
+    assert r.status_code == 200 and not r.json()["sync_warnings"], r.text
+    herd_log = await make_daily_log(db_session, other_loc, date(2026, 11, 3))
+    r = await post_event(client, herd_log, event_type="abortion", species="goat", count=2, is_stock_event=False,
+                         abortion_stage="early")  # aggregate: no animal tags at all
+    assert r.status_code == 200, r.text
+    r = await post_event(client, log, event_type="abortion", species="cattle", count=1, is_stock_event=False,
+                         animal_tags="later-cow")  # dam not registered yet: no link
+    assert r.status_code == 200, r.text
+    later = await animal(db_session, "LATER-COW")
+    solo = await animal(db_session, "SOLO", species=SpeciesType.SHEEP)
+    db_session.add_all([
+        ReproductiveEvent(animal_id=solo, event_type=ReproductiveEventType.ABORTION, event_date=date(2026, 9, 1),
+                          abortion_stage=AbortionStage.LATE),
+        ReproductiveEvent(animal_id=mum, event_type=ReproductiveEventType.ABORTION,
+                          event_date=date(2026, 11, 2)),  # same abortion as the daily-log event
+    ])
+    await db_session.commit()
+    # A cycle whose outcome is ABORTION counts even when its status was not set to ABORTED.
+    await cycle(db_session, later, 1, status=CS.CALVED, actual_calving_date=date(2026, 6, 1),
+                calving_outcome=CalvingOutcome.ABORTION)
+
+    body = (await get(client, "/api/reports/abortions")).json()
+    assert body["summary"] == {"total": 6, "by_stage": {"mid": 1, "early": 2, "late": 1, "unknown": 2}}
+    rows = {(r["tag_number"], r["abortion_date"]): r for r in body["rows"]}
+    assert set(rows) == {("MUM", "2026-11-02"), (None, "2026-11-03"), ("LATER-COW", "2026-11-02"),
+                         ("SOLO", "2026-09-01"), ("LATER-COW", "2026-06-01")}
+    assert [r["abortion_date"] for r in body["rows"]][:2] == ["2026-11-03", "2026-11-02"]  # newest first
+    assert rows[("MUM", "2026-11-02")]["notes"] == "seen by vet"
+    assert rows[("MUM", "2026-11-02")]["abortion_stage"] == "mid" and rows[("MUM", "2026-11-02")]["count"] == 1
+    herd = rows[(None, "2026-11-03")]
+    assert (herd["count"], herd["species"], herd["location_name"]) == (2, "goat", "Other")
+    assert rows[("LATER-COW", "2026-06-01")]["cycle_number"] == 1
+    assert rows[("SOLO", "2026-09-01")]["cycle_number"] is None
+    assert (await get(client, "/api/reports/abortions?species=goat")).json()["summary"]["total"] == 2
+    assert (await get(client, f"/api/reports/abortions?location_id={other_loc}")).json()["summary"]["total"] == 2
+    ranged = (await get(client, "/api/reports/abortions?date_from=2026-11-01&date_to=2026-11-02")).json()
+    assert ranged["summary"]["total"] == 2

@@ -238,7 +238,7 @@ const REPORTS = [
   },
   {
     id: 'repro', group: 'Breeding Reports', name: 'Reproductive Status', icon: Heartbeat,
-    description: 'Current cycle status of every breeding female.',
+    description: 'Current breeding status of every female.',
     filters: ['location', 'species', 'statuses'],
     async run(f) {
       const { data } = await getReproductiveStatusReport({
@@ -255,7 +255,8 @@ const REPORTS = [
             { label: 'Animal', value: (r) => animalText(r.tag_number, r.tags) },
             { label: 'Location', value: (r) => dash(r.location_name) },
             { label: 'Species', value: (r) => speciesName(r.species) },
-            { label: 'Cycle status', value: (r) => pretty(r.cycle_status) },
+            { label: 'Status', value: (r) => pretty(r.cycle_status) },
+            { label: 'Status from', value: (r) => ({ cycle: 'Breeding cycle', animal: 'Animal record' }[r.status_source] || '—') },
             { label: 'Last calving', value: (r) => day(r.last_calving_date) },
             { label: 'Interval (days)', right: true, value: (r) => dash(r.calving_interval_days) },
             { label: 'Calvings', right: true, value: (r) => dash(r.lifetime_calvings) },
@@ -279,14 +280,16 @@ const REPORTS = [
           ...Object.entries(data.summary.by_stage).map(([k, v]) => ({ label: `${pretty(k)} stage`, value: v })),
         ],
         tables: [{
-          title: 'Abortions (dates are when the cycle was recorded)', empty: 'No abortions found for these filters.', rows: data.rows,
+          title: 'Abortions', empty: 'No abortions found for these filters.', rows: data.rows,
           columns: [
-            { label: 'Recorded', value: (r) => day(r.abortion_date) },
-            { label: 'Animal', value: (r) => animalText(r.tag_number, r.tags) },
+            { label: 'Date', value: (r) => day(r.abortion_date) },
+            { label: 'Animal', value: (r) => (r.tag_number ? animalText(r.tag_number, r.tags) : 'Untagged') },
+            { label: 'Count', right: true, value: (r) => r.count },
             { label: 'Location', value: (r) => dash(r.location_name) },
             { label: 'Species', value: (r) => speciesName(r.species) },
             { label: 'Stage', value: (r) => pretty(r.abortion_stage) },
-            { label: 'Cycle #', right: true, value: (r) => r.cycle_number },
+            { label: 'Recorded in', value: (r) => ({ cycle: 'Breeding cycle', daily_log: 'Daily log', reproduction_event: 'Reproduction' }[r.source] || dash(r.source)) },
+            { label: 'Cycle #', right: true, value: (r) => dash(r.cycle_number) },
             { label: 'Notes', value: (r) => dash(r.notes) },
           ],
         }],

@@ -9,7 +9,7 @@ Enum output: calving_outcome (plus UNKNOWN when no outcome is recorded), cycle_s
 (LIVE_CALF, OPEN, EID ...) as in the report spec; species, sex, calf_status and abortion_stage
 use the API values (cattle, female, active, early ...) like the rest of the API.
 """
-from datetime import date, datetime
+from datetime import date
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -373,6 +373,7 @@ class ReproStatusRow(BaseModel):
     location_name: Optional[str] = None
     species: str
     cycle_status: Optional[str] = None
+    status_source: Optional[str] = None  # cycle | animal | None (unknown)
     last_calving_date: Optional[date] = None
     calving_interval_days: Optional[int] = None
     lifetime_calvings: Optional[int] = None
@@ -402,6 +403,22 @@ def _parse_status_list(raw: Optional[str]) -> List[ReproductiveCycleStatus]:
     return parsed
 
 
+def _status_from_animal(reproductive_status, last_calving_date, last_pd_date) -> Optional[ReproductiveCycleStatus]:
+    """Status for a female with no cycle, from the fields daily-log and Reproduction-page events keep.
+
+    'pregnant' -> PREGNANT; 'open' -> CALVED when she has calved and no PD since, else OPEN;
+    anything else (unknown) -> None.
+    """
+    value = (reproductive_status or "").strip().lower()
+    if value == "pregnant":
+        return ReproductiveCycleStatus.PREGNANT
+    if value == "open":
+        if last_calving_date and (last_pd_date is None or last_pd_date <= last_calving_date):
+            return ReproductiveCycleStatus.CALVED
+        return ReproductiveCycleStatus.OPEN
+    return None
+
+
 @reports_router.get("/reproductive-status", response_model=ReproStatusReport)
 async def reproductive_status_report(
     location_id: Optional[int] = None,
@@ -425,7 +442,8 @@ async def reproductive_status_report(
     query = (
         select(
             Animal.id, Animal.tag_number, Animal.species, Animal.last_calving_date, Animal.last_pd_date,
-            Animal.months_pregnant, Animal.lifetime_calvings, Location.name.label("location_name"),
+            Animal.months_pregnant, Animal.lifetime_calvings, Animal.reproductive_status,
+            Location.name.label("location_name"),
             latest.c.calving_interval_days, latest.c.status.label("cycle_status"),
             latest.c.expected_calving_date,
         )
@@ -439,24 +457,29 @@ async def reproductive_status_report(
         query = query.where(Animal.location_id == location_id)
     if species is not None:
         query = query.where(Animal.species == species)
-    if statuses:
-        query = query.where(latest.c.status.in_(statuses))
-    records = (await db.execute(query)).all()
+    # The latest cycle's status wins; a female with no cycle (most of the herd, recorded through the
+    # daily log) takes it from her animal record. The status filter applies to that effective status.
+    records = []
+    for r in (await db.execute(query)).all():
+        effective = r.cycle_status or _status_from_animal(r.reproductive_status, r.last_calving_date, r.last_pd_date)
+        source = "cycle" if r.cycle_status is not None else ("animal" if effective is not None else None)
+        if not statuses or effective in statuses:
+            records.append((r, effective, source))
 
-    tags = await _tags_by_animal(db, [r.id for r in records])
+    tags = await _tags_by_animal(db, [r.id for r, _, _ in records])
     by_status = {s.name: 0 for s in ReproductiveCycleStatus}
     by_status["unknown"] = 0
-    for r in records:
-        by_status[r.cycle_status.name if r.cycle_status is not None else "unknown"] += 1
+    for _, effective, _ in records:
+        by_status[effective.name if effective is not None else "unknown"] += 1
     rows = [
         ReproStatusRow(
             tag_number=r.tag_number, tags=tags.get(r.id, []), location_name=r.location_name,
-            species=r.species.value, cycle_status=_enum_name(r.cycle_status),
+            species=r.species.value, cycle_status=_enum_name(effective), status_source=source,
             last_calving_date=r.last_calving_date, calving_interval_days=r.calving_interval_days,
             lifetime_calvings=r.lifetime_calvings, months_pregnant=r.months_pregnant,
             last_pd_date=r.last_pd_date, expected_calving_date=r.expected_calving_date,
         )
-        for r in records
+        for r, effective, source in records
     ]
     return ReproStatusReport(summary=ReproStatusSummary(total=len(records), by_status=by_status), rows=rows)
 
@@ -468,19 +491,110 @@ class AbortionSummary(BaseModel):
 
 
 class AbortionRow(BaseModel):
-    tag_number: str
+    tag_number: Optional[str] = None  # None for a count-only daily-log entry with no animal tag
     tags: List[TagOut]
     location_name: Optional[str] = None
     species: str
-    abortion_date: Optional[datetime] = None
+    abortion_date: date
     abortion_stage: Optional[str] = None
-    cycle_number: int
+    cycle_number: Optional[int] = None  # only for rows from reproductive_cycles
     notes: Optional[str] = None
+    count: int = 1  # animals on this row; >1 only for untagged daily-log entries
+    source: str  # cycle | daily_log | reproduction_event
 
 
 class AbortionReport(BaseModel):
     summary: AbortionSummary
     rows: List[AbortionRow]
+
+
+async def _abortion_rows_from_sources(db: AsyncSession) -> List[dict]:
+    """Merge the three places an abortion is recorded into plain dicts, in this order:
+
+    1. reproductive_cycles with status ABORTED or calving_outcome ABORTION (date = actual_calving_date,
+       else the record's created_at day);
+    2. daily-log ABORTION events (date = log date). The dam is the active 'mother' link, or the
+       'subject' link when the event has no mother_tag (as the daily-log sync links them); without a
+       link the tag text is resolved like _pick_dam. Animals the event counts beyond its resolved dams
+       become one untagged row (species/location from the event and its log);
+    3. Reproduction-page reproductive_events ABORTION rows (and CALVING rows with outcome abortion).
+    A dam/date an earlier source already has is skipped (its stage/notes fill blanks on that row).
+    """
+    rows, by_key = [], {}
+
+    def add(row) -> None:
+        key = (row["dam_id"], row["date"])
+        if row["dam_id"] is not None and key in by_key:
+            kept = by_key[key]
+            kept["stage"] = kept["stage"] or row["stage"]
+            kept["notes"] = kept["notes"] or row["notes"]
+            return
+        if row["dam_id"] is not None:
+            by_key[key] = row
+        rows.append(row)
+
+    rc = ReproductiveCycle
+    for c in (await db.execute(
+        select(rc.id, rc.animal_id, rc.actual_calving_date, rc.created_at, rc.abortion_stage,
+               rc.cycle_number, rc.notes)
+        .where(or_(rc.status == ReproductiveCycleStatus.ABORTED, rc.calving_outcome == CalvingOutcome.ABORTION))
+        .order_by(rc.id)
+    )).all():
+        day = c.actual_calving_date or (c.created_at.date() if c.created_at else None)
+        if day is None:
+            continue
+        add(dict(dam_id=c.animal_id, date=day, stage=c.abortion_stage, notes=c.notes, cycle_number=c.cycle_number,
+                 count=1, source="cycle", order=(0, c.id)))
+
+    abortions = select(Event.id).where(Event.event_type == EventType.ABORTION)
+    events = (await db.execute(
+        select(Event.id, Event.count, Event.species, Event.abortion_stage, Event.notes, Event.mother_tag,
+               Event.animal_tags, DailyLog.log_date, DailyLog.location_id)
+        .join(DailyLog, DailyLog.id == Event.daily_log_id)
+        .where(Event.event_type == EventType.ABORTION).order_by(Event.id)
+    )).all()
+    link = EventAnimalLink
+    linked: Dict[tuple, List[int]] = {}
+    for event_id, animal_id, role in (await db.execute(
+        select(link.event_id, link.animal_id, link.role)
+        .where(link.event_id.in_(abortions), link.role.in_(("mother", "subject")), link.is_active.is_(True))
+        .order_by(link.event_id, link.id)
+    )).all():
+        linked.setdefault((event_id, role), []).append(animal_id)
+
+    def tag_text(e) -> str:
+        return e.mother_tag if e.mother_tag and e.mother_tag.strip() else (e.animal_tags or "")
+
+    tags_by_event = {e.id: [t.strip() for t in tag_text(e).split(",") if t.strip()] for e in events}
+    by_tag = await _females_by_tag(db, [t for tags in tags_by_event.values() for t in tags])
+    for e in events:
+        role = "mother" if e.mother_tag and e.mother_tag.strip() else "subject"
+        dams = linked.get((e.id, role)) or [
+            _pick_dam(by_tag, t, e.species, e.location_id) for t in tags_by_event[e.id]]
+        dams = [d for d in dict.fromkeys(dams) if d]
+        for dam_id in dams:
+            add(dict(dam_id=dam_id, date=e.log_date, stage=e.abortion_stage, notes=e.notes, cycle_number=None,
+                     count=1, source="daily_log", order=(1, e.id)))
+        rest = max(e.count or 0, 1) - len(dams)
+        if rest > 0:  # untagged (or unresolved) animals: keep any tag text as typed
+            unresolved = ", ".join(tags_by_event[e.id]) if not dams else ""
+            add(dict(dam_id=None, date=e.log_date, stage=e.abortion_stage, notes=e.notes, cycle_number=None,
+                     count=rest, source="daily_log", order=(1, e.id), species=e.species,
+                     location_id=e.location_id, tag=unresolved or None))
+
+    re_ = ReproductiveEvent
+    for r in (await db.execute(
+        select(re_.id, re_.animal_id, re_.event_date, re_.event_type, re_.calving_outcome, re_.abortion_stage,
+               re_.notes)
+        .where(re_.event_type.in_((ReproductiveEventType.ABORTION, ReproductiveEventType.CALVING)))
+        .order_by(re_.id)
+    )).all():
+        if r.event_type == ReproductiveEventType.CALVING and _standalone_outcome(r.calving_outcome) != \
+                CalvingOutcome.ABORTION:
+            continue
+        add(dict(dam_id=r.animal_id, date=r.event_date, stage=r.abortion_stage, notes=r.notes, cycle_number=None,
+                 count=1, source="reproduction_event", order=(2, r.id)))
+    return rows
 
 
 @reports_router.get("/abortions", response_model=AbortionReport)
@@ -492,40 +606,50 @@ async def abortions_report(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles(*_ANY_ROLE)),
 ):
+    """Abortions from cycles, daily-log ABORTION events and Reproduction-page events (see
+    _abortion_rows_from_sources), newest first. Location/species filter on the dam's current record,
+    or on the event and its daily log for an untagged row. summary.total counts animals."""
     _check_dates(date_from, date_to)
-    rc = ReproductiveCycle
-    query = (
-        select(
-            rc.created_at.label("abortion_date"), rc.abortion_stage, rc.cycle_number, rc.notes,
-            Animal.id, Animal.tag_number, Animal.species, Location.name.label("location_name"),
-        )
-        .select_from(rc)
-        .join(Animal, Animal.id == rc.animal_id)
-        .outerjoin(Location, Location.id == Animal.location_id)
-        .where(rc.status == ReproductiveCycleStatus.ABORTED)
-        .order_by(rc.created_at.desc(), rc.id.desc())
-    )
-    if location_id is not None:
-        query = query.where(Animal.location_id == location_id)
-    if species is not None:
-        query = query.where(Animal.species == species)
-    if date_from:
-        query = query.where(func.date(rc.created_at) >= date_from)
-    if date_to:
-        query = query.where(func.date(rc.created_at) <= date_to)
-    records = (await db.execute(query)).all()
+    rows = await _abortion_rows_from_sources(db)
+    dam_ids = {r["dam_id"] for r in rows if r["dam_id"] is not None}
+    animals = {}
+    if dam_ids:
+        animals = {a.id: a for a in (await db.execute(
+            select(Animal.id, Animal.tag_number, Animal.species, Animal.location_id,
+                   Location.name.label("location_name"))
+            .outerjoin(Location, Location.id == Animal.location_id).where(Animal.id.in_(dam_ids))
+        )).all()}
+    loc_ids = {r["location_id"] for r in rows if r["dam_id"] is None and r["location_id"] is not None}
+    loc_names = {}
+    if loc_ids:
+        loc_names = dict((await db.execute(select(Location.id, Location.name).where(Location.id.in_(loc_ids)))).all())
 
-    tags = await _tags_by_animal(db, [r.id for r in records])
+    for r in rows:
+        dam = animals.get(r["dam_id"])
+        if dam is not None:
+            r.update(tag=dam.tag_number, species=dam.species, location_id=dam.location_id,
+                     location_name=dam.location_name)
+        elif r["dam_id"] is None:
+            r["location_name"] = loc_names.get(r["location_id"])
+
+    def keep(r) -> bool:
+        return (r["dam_id"] is None or r["dam_id"] in animals) and (
+            location_id is None or r["location_id"] == location_id) and (
+            species is None or r["species"] == species) and (
+            not date_from or r["date"] >= date_from) and (not date_to or r["date"] <= date_to)
+
+    rows = sorted(filter(keep, rows), key=lambda r: (r["date"], -r["order"][0], r["order"][1]), reverse=True)
+    tags = await _tags_by_animal(db, [r["dam_id"] for r in rows])
     by_stage: Dict[str, int] = {}
-    for r in records:
-        key = _enum_value(r.abortion_stage) or "unknown"
-        by_stage[key] = by_stage.get(key, 0) + 1
-    rows = [
+    for r in rows:
+        key = _enum_value(r["stage"]) or "unknown"
+        by_stage[key] = by_stage.get(key, 0) + r["count"]
+    out = [
         AbortionRow(
-            tag_number=r.tag_number, tags=tags.get(r.id, []), location_name=r.location_name,
-            species=r.species.value, abortion_date=r.abortion_date,
-            abortion_stage=_enum_value(r.abortion_stage), cycle_number=r.cycle_number, notes=r.notes,
+            tag_number=r["tag"], tags=tags.get(r["dam_id"], []), location_name=r["location_name"],
+            species=r["species"].value, abortion_date=r["date"], abortion_stage=_enum_value(r["stage"]),
+            cycle_number=r["cycle_number"], notes=r["notes"], count=r["count"], source=r["source"],
         )
-        for r in records
+        for r in rows
     ]
-    return AbortionReport(summary=AbortionSummary(total=len(records), by_stage=by_stage), rows=rows)
+    return AbortionReport(summary=AbortionSummary(total=sum(r.count for r in out), by_stage=by_stage), rows=out)
