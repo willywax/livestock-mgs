@@ -1,4 +1,13 @@
 # Deployment
+## Verified release: 2026-12-08 - calving report fixes
+- Application commit `db6f624` built from a clean Git archive and deployed to `elitagroup`, `us-central1`.
+- Backend `shamba-backend-db6f624` and frontend `srcstock-db6f624` serve 100% of traffic. Runtime configuration retained; images tagged `db6f624`.
+- Successful Cloud Builds: backend `329dfbf6-cd7f-4946-a9d4-b5ae716acafc`, frontend `9febdc1f-84e5-467a-b6fd-07accec8a5c9`.
+- Reran `add_daily_reproductive_sync.sql`, `add_perf_indexes.sql`, and `add_lifetime_calvings.sql` against the live backend database. All succeeded; zero uninitialized lifetime counters and zero invalid indexes. No historical event-link backfill ran.
+- Validation: import smoke check, syntax lint, 249 isolated backend tests, 35 frontend tests, and frontend production build passed. Existing deprecation and React hook warnings remain.
+- Live checks: API OpenAPI, frontend HTML, and main JavaScript asset returned HTTP 200; calving-report route present. Authenticated browser workflows were not exercised.
+- Rollback traffic targets: `shamba-backend-984f42d` and `srcstock-984f42d`. Leave additive schema and counters in place.
+
 ## Verified release: 2026-11-21 - modular backend, family links and Reports catalog
 - Application commit `984f42d` pushed to `main`; built from a clean Git archive and deployed to `elitagroup`, `us-central1`.
 - Backend `shamba-backend-984f42d` and frontend `srcstock-984f42d` serve 100% of traffic. Runtime configuration retained.
