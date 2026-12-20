@@ -1,4 +1,6 @@
-import { animalSearchText } from '../lib/animalSearch';
+import AnimalTags from '../components/AnimalTags';
+import AnimalTagPicker from '../components/AnimalTagPicker';
+import useTagSearch from '../lib/useTagSearch';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -323,16 +325,20 @@ function Animals() {
     }
   }
 
-  const filteredAnimals = animals.filter(function (a) {
+  const { animals: searchResults } = useTagSearch(search, {
+    ...(filterSpecies !== 'all' ? { species: filterSpecies } : {}),
+    ...(filterSex !== 'all' ? { sex: filterSex } : {}),
+    ...(filterLocation !== 'all' ? { location_id: filterLocation } : {}),
+    ...(filterStatus !== 'all' ? { status: filterStatus } : {}),
+    ...(filterTempOnly ? { is_temp_tag: true } : {}),
+  }, Boolean(search.trim()));
+
+  const filteredAnimals = (search.trim() ? searchResults : animals).filter(function (a) {
     if (filterReproductive !== 'all' && (a.reproductive_status || 'unknown') !== filterReproductive) return false;
     if (filterSpecies !== 'all' && a.species !== filterSpecies) return false;
     if (filterSex !== 'all' && a.sex !== filterSex) return false;
     if (filterLocation !== 'all' && a.location_id !== parseInt(filterLocation)) return false;
     if (filterStatus !== 'all' && a.status !== filterStatus) return false;
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      if (!animalSearchText(a).toLowerCase().includes(q)) return false;
-    }
     return true;
   });
 
@@ -641,7 +647,7 @@ function Animals() {
         </Select>
 
         <Input
-          placeholder="Search tag or name..."
+          placeholder="Search tag..."
           value={search}
           onChange={function (e) { setSearch(e.target.value); }}
           className="w-52"
@@ -685,7 +691,7 @@ function Animals() {
                         onClick={function () { handleRowClick(animal); }}
                         data-testid={`animal-row-${animal.id}`}
                       >
-                        <TableCell className="font-mono font-medium">{animal.tag_number}</TableCell>
+                        <TableCell><AnimalTags animal={animal} /></TableCell>
                         <TableCell>{animal.name || <span className="text-muted-foreground">—</span>}</TableCell>
                         <TableCell><SpeciesBadge species={animal.species} /></TableCell>
                         <TableCell>{animal.category_name_sw || '—'}</TableCell>
@@ -874,7 +880,7 @@ function Animals() {
                 <Label>Species *</Label>
                 <Select
                   value={formData.species}
-                  onValueChange={function (v) { setFormData(function (p) { return { ...p, species: v, category_id: '' }; }); }}
+                  onValueChange={function (v) { setFormData(function (p) { return { ...p, species: v, category_id: '', mother_tag: '', father_tag: '' }; }); }}
                 >
                   <SelectTrigger data-testid="species-select">
                     <SelectValue placeholder="Select species" />
@@ -988,22 +994,18 @@ function Animals() {
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="mother_tag">Mother Tag (Optional)</Label>
-                <Input
-                  id="mother_tag"
-                  value={formData.mother_tag}
-                  onChange={function (e) { setField('mother_tag', e.target.value); }}
-                  placeholder="e.g., T-024"
-                  className="font-mono"
+                <AnimalTagPicker
+                  locationId={formData.location_id} species={formData.species} sex="female" maxSelect={1}
+                  status={null} value={formData.mother_tag}
+                  onChange={(value) => setField('mother_tag', value)} placeholder="Search mother tag"
                 />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="father_tag">Father Tag (Optional)</Label>
-                <Input
-                  id="father_tag"
-                  value={formData.father_tag}
-                  onChange={function (e) { setField('father_tag', e.target.value); }}
-                  placeholder="e.g., T-007"
-                  className="font-mono"
+                <AnimalTagPicker
+                  locationId={formData.location_id} species={formData.species} sex="male" maxSelect={1}
+                  status={null} value={formData.father_tag}
+                  onChange={(value) => setField('father_tag', value)} placeholder="Search father tag"
                 />
               </div>
             </div>

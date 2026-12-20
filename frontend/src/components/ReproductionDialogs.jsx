@@ -1,4 +1,5 @@
-import { animalSearchText, matchesAnimalTag } from '../lib/animalSearch';
+import AnimalTags from './AnimalTags';
+import useTagSearch from '../lib/useTagSearch';
 import React, { useState, useEffect, useMemo } from 'react';
 import { addDays, format, parseISO } from 'date-fns';
 import { toast } from 'sonner';
@@ -138,21 +139,25 @@ function SpeciesPills({ value, onChange }) {
 
 export { SpeciesPills };
 
-// Searchable animal picker with a client-side species filter (no extra API call).
-export function AnimalSelect({ animals, value, onChange, label, disabled, testId = 'animal-select' }) {
+// Server-filtered animal picker; Command must not re-rank tag matches.
+export function AnimalSelect({ animals, value, onChange, label, disabled, sex = 'female', locationId, fixedSpecies, testId = 'animal-select' }) {
   const [open, setOpen] = useState(false);
   const [species, setSpecies] = useState('all');
-  const selected = animals.find((a) => a.id === value);
-  const visible = useMemo(
-    () => animals.filter((a) => species === 'all' || a.species === species),
-    [animals, species]
-  );
+  const [query, setQuery] = useState('');
+  const [pickedAnimal, setPickedAnimal] = useState(null);
+  const { animals: results } = useTagSearch(query, {
+    status: 'active', sex,
+    ...(locationId ? { location_id: locationId } : {}),
+    ...((fixedSpecies || species !== 'all') ? { species: fixedSpecies || species } : {}),
+  }, open);
+  const selected = animals.find((a) => a.id === value) || (pickedAnimal?.id === value ? pickedAnimal : null);
+  const visible = results;
   const describe = (a) => `${a.tag_number}${a.name ? ` · ${a.name}` : ''} · ${a.location_name || ''}`;
 
   return (
     <div className="space-y-2">
       <Label>{label}</Label>
-      {!disabled && <SpeciesPills value={species} onChange={setSpecies} />}
+      {!disabled && !fixedSpecies && <SpeciesPills value={species} onChange={setSpecies} />}
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
@@ -163,24 +168,24 @@ export function AnimalSelect({ animals, value, onChange, label, disabled, testId
             data-testid={testId}
             className="w-full justify-between font-normal"
           >
-            <span className="truncate">{selected ? describe(selected) : 'Search by tag or name…'}</span>
+            <span className="truncate">{selected ? describe(selected) : 'Search by tag…'}</span>
             <CaretUpDown className="h-4 w-4 opacity-50 shrink-0" />
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
-          <Command>
-            <CommandInput placeholder="Tag or name" />
+          <Command shouldFilter={false}>
+            <CommandInput placeholder="Search tag" value={query} onValueChange={setQuery} />
             <CommandList>
               <CommandEmpty>No animals found.</CommandEmpty>
               <CommandGroup>
                 {visible.map((a) => (
                   <CommandItem
                     key={a.id}
-                    value={`${animalSearchText(a)} ${a.location_name || ''} ${a.id}`}
-                    onSelect={() => { onChange(a); setOpen(false); }}
+                    value={String(a.id)}
+                    onSelect={() => { setPickedAnimal(a); onChange(a); setOpen(false); }}
                   >
                     <Check className={cn('mr-2 h-4 w-4', value === a.id ? 'opacity-100' : 'opacity-0')} />
-                    <span className="truncate">{describe(a)}</span>
+                    <AnimalTags animal={a} />
                     <span className="ml-auto pl-2 text-xs text-muted-foreground capitalize">{a.species}</span>
                   </CommandItem>
                 ))}
@@ -338,7 +343,7 @@ export function RecordServiceDialog({ open, onClose, onSuccess, animalId, locati
           <Input readOnly value={fixed ? `${fixed.tag_number}${fixed.name ? ` · ${fixed.name}` : ''}` : '…'} />
         </div>
       ) : (
-        <AnimalSelect animals={pickable} value={picked?.id} onChange={setPicked} label={terms.female} />
+        <AnimalSelect locationId={locationId} animals={pickable} value={picked?.id} onChange={setPicked} label={terms.female} />
       )}
       <div className="space-y-2">
         <Label>Service date</Label>
@@ -559,7 +564,7 @@ export function RecordPDDialog({ open, onClose, onSuccess, cycleId, animalId }) 
 // ---------------------------------------------------------------------------
 export function RecordCalvingDialog({ open, onClose, onSuccess, cycleId, animalId }) {
   const [picked, setPicked] = useState(null);
-  const { all, pickable, fixed } = useDialogAnimals(open, { animalId: cycleId ? null : animalId });
+  const { pickable, fixed } = useDialogAnimals(open, { animalId: cycleId ? null : animalId });
   const target = useTargetCycle(open, {
     cycleId, animalId, pickedId: picked?.id, status: 'pregnant', fallbackStatus: 'served',
   });
@@ -584,6 +589,9 @@ export function RecordCalvingDialog({ open, onClose, onSuccess, cycleId, animalI
   const isLive = outcome === 'live_calf' || outcome === 'assisted_live';
   const isAbortion = outcome === 'abortion';
   const multiBirth = animal && animal.species !== 'cattle';
+  const { animals: calfMatches, loading: calfSearchLoading } = useTagSearch(tag, {
+    species: animal?.species, ...(sex ? { sex } : {}),
+  }, Boolean(open && isLive && animal && tag.trim()));
   const canSubmit = !!target.cycle && !!date && !!outcome && (!isLive || !!sex);
 
   const submit = async () => {
@@ -606,7 +614,7 @@ export function RecordCalvingDialog({ open, onClose, onSuccess, cycleId, animalI
         body.calf_sex = sex;
         const wanted = tag.trim().toLowerCase();
         if (wanted) {
-          const matches = all.filter((a) => a.species === animal.species && matchesAnimalTag(a, wanted));
+          const { data: matches } = await getAnimals({ search: wanted, species: animal.species, sex });
           if (matches.length > 1) {
             toast.error('This tag matches multiple animals. Use a unique tag.');
             return;
@@ -681,6 +689,14 @@ export function RecordCalvingDialog({ open, onClose, onSuccess, cycleId, animalI
           <div className="space-y-2">
             <Label>{terms.offspring} tag (optional)</Label>
             <Input value={tag} onChange={(e) => setTag(e.target.value)} data-testid="calving-tag" />
+            {tag.trim() && <div className="space-y-1">
+              {calfSearchLoading ? <p className="text-xs text-muted-foreground">Searching tags...</p> :
+                calfMatches.map((calf) => <button key={calf.id} type="button"
+                  className="block w-full rounded border px-2 py-1 text-left text-sm"
+                  onClick={() => setTag(calf.tag_number)}><AnimalTags animal={calf} /></button>)}
+              {!calfSearchLoading && calfMatches.length === 0 &&
+                <p className="text-xs text-muted-foreground">No registered animal matches this tag.</p>}
+            </div>}
           </div>
           {multiBirth && (
             <Helper>

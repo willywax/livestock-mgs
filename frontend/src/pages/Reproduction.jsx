@@ -153,7 +153,7 @@ function BullDialog({ state, onClose, onSaved, males, locations, defaultLocation
               </p>
             </div>
           ) : (
-            <AnimalSelect animals={males} value={bull?.id} onChange={setBull} label={terms.male} testId="bull-animal" />
+            <AnimalSelect sex="male" animals={males} value={bull?.id} onChange={setBull} label={terms.male} testId="bull-animal" />
           )}
           <div className="space-y-2">
             <Label>Farm</Label>

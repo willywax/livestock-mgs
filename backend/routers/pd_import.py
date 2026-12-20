@@ -12,6 +12,7 @@ from schemas import PDTestImportResult
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.tag_search import tag_match
 from services.reproduction import _apply_reproductive_status
 
 router = APIRouter()
@@ -66,8 +67,9 @@ async def import_pd_tests(
                     raise HTTPException(status_code=400, detail=f"CSV row {line}: months_pregnant exceeds the integer limit")
             if len(row["tag_number"]) > 100 or len(row["vet"]) > 100:
                 raise HTTPException(status_code=400, detail=f"CSV row {line}: tag_number and vet must not exceed 100 characters")
+            matches = await tag_match(db, row["tag_number"], [Animal.status == AnimalStatus.ACTIVE])
             animals = (await db.execute(select(Animal).where(
-                Animal.tag_number == row["tag_number"], Animal.status == AnimalStatus.ACTIVE,
+                Animal.id.in_(matches), Animal.status == AnimalStatus.ACTIVE,
             ).limit(2).with_for_update())).scalars().all()
             if len(animals) > 1:
                 raise HTTPException(status_code=409, detail=f"CSV row {line}: ambiguous active tag {row['tag_number']}")

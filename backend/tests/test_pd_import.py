@@ -58,7 +58,7 @@ async def test_aliases_create_events_and_update_status(client, db_session, alias
     assert current.services_without_conception == (0 if pregnant else 3)
 
 
-async def test_skips_unknown_inactive_and_exact_match(client, db_session):
+async def test_skips_unknown_inactive_and_normalizes_case(client, db_session):
     await animal(db_session, 'ACTIVE')
     await animal(db_session, 'INACTIVE', status=AnimalStatus.DEAD)
     response = await upload(client, [
@@ -70,8 +70,9 @@ async def test_skips_unknown_inactive_and_exact_match(client, db_session):
     ], role='admin')
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result['matched'] == result['events_created'] == 1
-    assert result['not_found'] == ['active', 'INACTIVE', 'UNKNOWN']
+    assert result['matched'] == 1
+    assert result['events_created'] == 2
+    assert result['not_found'] == ['INACTIVE', 'UNKNOWN']
     assert result['total_rows'] == 6
     assert result['skipped'] == ['Row 6: missing tag_number', 'Row 7: missing test_date']
 

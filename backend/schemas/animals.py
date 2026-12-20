@@ -38,6 +38,11 @@ class AnimalTransfer(BaseModel):
     transfer_date: date
     notes: Optional[str] = None
 
+class MatchedTag(BaseModel):
+    id_type: str
+    id_value: str
+
+
 class AnimalResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -63,6 +68,7 @@ class AnimalResponse(BaseModel):
     created_by_name: Optional[str] = None
     registry_tag_id: Optional[str] = None
     search_tags: List[str] = Field(default_factory=list)
+    matched_tag: Optional[MatchedTag] = None
     is_temp_tag: bool = False
     reproductive_status: str = "unknown"
     last_calving_date: Optional[date] = None

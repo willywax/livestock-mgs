@@ -260,7 +260,7 @@ async def test_list_searches_all_active_tag_types(client, db_session, kind, valu
     assert response.status_code == 200, response.text
     identifier = response.json()
     for paged in (False, True):
-        params = {"search": f"  {value[2:-2].lower()}  "}
+        params = {"search": f"  {value.lower()}  "}
         if paged:
             params["page_size"] = 1
         result = (await client.get("/api/animals", params=params, headers=auth("viewer"))).json()

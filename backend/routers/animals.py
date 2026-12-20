@@ -11,13 +11,15 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from models import Animal, AnimalAcquisitionType, AnimalIdentifier, AnimalIdentifierType, AnimalLocationHistory, AnimalSex, AnimalStatus, Category, DailyLog, Event, EventType, Location, SpeciesType, StockLevel, User, UserRole
 from schemas import AnimalCreate, AnimalIdentifierResponse, AnimalLocationHistoryResponse, AnimalLookupResponse, AnimalPage, AnimalResponse, AnimalTransfer, AnimalUpdate, BulkImportResult, EventCreate, ReconciliationRow, ReplaceTagRequest, ReplaceTagResponse
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from services.common import REPEAT_BREEDER_THRESHOLD
 from services.stock import apply_event_to_stock
+from services.tag_search import tag_match
+from schemas.animals import MatchedTag
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -27,23 +29,21 @@ logger = logging.getLogger(__name__)
 async def _mother_animal_ids(db: AsyncSession, animals: List[Animal]) -> dict:
     """Map animal.id -> id of the dam animal (same tag, species and location), or None.
 
-    One batched query for all animals; never raises (logs a warning instead).
+    Uses the shared matcher within the dam's sex, species and location scope.
     """
     ids = {a.id: None for a in animals}
     try:
         tags = {a.mother_tag.strip() for a in animals if a.mother_tag and a.mother_tag.strip()}
         if not tags:
             return ids
-        rows = (await db.execute(
-            select(Animal.id, Animal.tag_number, Animal.species, Animal.location_id)
-            .where(Animal.tag_number.in_(tags)).order_by(Animal.id)
-        )).all()
-        lookup = {}
-        for row in rows:
-            lookup.setdefault((row.tag_number, row.species, row.location_id), row.id)
-        for a in animals:
-            if a.mother_tag and a.mother_tag.strip():
-                ids[a.id] = lookup.get((a.mother_tag.strip(), a.species, a.location_id))
+        for animal in animals:
+            if not animal.mother_tag or not animal.mother_tag.strip():
+                continue
+            matches = await tag_match(db, animal.mother_tag, [
+                Animal.sex == AnimalSex.FEMALE, Animal.species == animal.species,
+                Animal.location_id == animal.location_id, Animal.id != animal.id,
+            ])
+            ids[animal.id] = next(iter(matches)) if len(matches) == 1 else None
     except Exception as exc:  # response building must never fail on this lookup
         logger.warning("mother_animal_id lookup failed: %s", exc)
     return ids
@@ -137,6 +137,7 @@ async def list_animals(
     category_id: Optional[int] = None,
     status: Optional[AnimalStatus] = None,
     search: Optional[str] = None,
+    sex: Optional[AnimalSex] = None,
     is_temp_tag: Optional[bool] = None,
     page: Optional[int] = Query(None, ge=1),
     page_size: Optional[int] = Query(None, ge=1, le=200),
@@ -157,18 +158,11 @@ async def list_animals(
         filters.append(Animal.status == status)
     if is_temp_tag is not None:
         filters.append(Animal.is_temp_tag == is_temp_tag)
+    if sex:
+        filters.append(Animal.sex == sex)
+    matches = await tag_match(db, search, filters) if search and search.strip() else {}
     if search and search.strip():
-        term = search.strip().lower()
-        filters.append(or_(
-            func.lower(Animal.tag_number).contains(term, autoescape=True),
-            func.lower(Animal.name).contains(term, autoescape=True),
-            func.lower(Animal.registry_tag_id).contains(term, autoescape=True),
-            select(AnimalIdentifier.id).where(
-                AnimalIdentifier.animal_id == Animal.id,
-                AnimalIdentifier.is_active == True,
-                func.lower(AnimalIdentifier.id_value).contains(term, autoescape=True),
-            ).exists(),
-        ))
+        filters.append(Animal.id.in_(matches))
 
     # The related rows are tiny; load only the columns _animal_response reads. Animal columns stay whole
     # because the list response (and Animals.jsx) uses notes and every other field.
@@ -198,6 +192,7 @@ async def list_animals(
             tags_by_animal[animal_id].append(value)
         for item in items:
             item.search_tags = tags_by_animal[item.id]
+            item.matched_tag = MatchedTag(**matches[item.id]) if item.id in matches else None
     if not paged:
         return items
     total = (await db.execute(select(func.count()).select_from(Animal).where(*filters))).scalar_one()
@@ -414,22 +409,24 @@ async def lookup_animal_by_id(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.DATA_ENTRY, UserRole.VIEWER)),
 ):
-    result = await db.execute(
-        select(Animal, AnimalIdentifier)
-        .join(AnimalIdentifier, AnimalIdentifier.animal_id == Animal.id)
-        .options(selectinload(Animal.category), selectinload(Animal.location), selectinload(Animal.creator))
-        .where(AnimalIdentifier.id_type == id_type, AnimalIdentifier.id_value == id_value,
-               AnimalIdentifier.is_active.is_(True))
-        .limit(2)
-    )
-    matches = result.all()
+    matches = await tag_match(db, id_value, identifier_type=id_type)
     if not matches:
         raise HTTPException(status_code=404, detail="Identifier not found")
     if len(matches) > 1:
         raise HTTPException(status_code=409, detail="Identifier matches multiple animals")
-    animal, identifier = matches[0]
-    return AnimalLookupResponse(animal=await _animal_response_resolved(db, animal),
+    animal_id, matched = next(iter(matches.items()))
+    animal = (await db.execute(select(Animal).where(Animal.id == animal_id).options(
+        selectinload(Animal.category), selectinload(Animal.location), selectinload(Animal.creator)
+    ))).scalar_one()
+    identifier = (await db.execute(select(AnimalIdentifier).where(
+        AnimalIdentifier.animal_id == animal_id, AnimalIdentifier.id_type == id_type,
+        AnimalIdentifier.id_value == matched['id_value'], AnimalIdentifier.is_active.is_(True)
+    ))).scalar_one()
+    response = await _animal_response_resolved(db, animal)
+    response.matched_tag = MatchedTag(**matched)
+    return AnimalLookupResponse(animal=response,
                                 matched_id=AnimalIdentifierResponse.model_validate(identifier))
+
 
 
 @router.get("/animals/repeat-breeders")

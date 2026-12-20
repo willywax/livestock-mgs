@@ -14,6 +14,7 @@ from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from services.tag_search import tag_match
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -180,12 +181,12 @@ async def _females_by_tag(db: AsyncSession, tags) -> Dict[tuple, list]:
     if not wanted:
         return {}
     by_tag: Dict[tuple, list] = {}
-    for d in (await db.execute(
-        select(Animal.id, Animal.tag_number, Animal.species, Animal.location_id)
-        .where(func.lower(func.trim(Animal.tag_number)).in_(wanted), Animal.sex == AnimalSex.FEMALE)
-        .order_by(Animal.id)
-    )).all():
-        by_tag.setdefault((d.tag_number.strip().lower(), d.species), []).append(d)
+    for tag in wanted:
+        for species in SpeciesType:
+            matches = await tag_match(db, tag, [Animal.sex == AnimalSex.FEMALE, Animal.species == species])
+            rows = (await db.execute(select(Animal.id, Animal.tag_number, Animal.species, Animal.location_id)
+                                    .where(Animal.id.in_(matches)).order_by(Animal.id))).all()
+            by_tag[(tag, species)] = rows
     return by_tag
 
 

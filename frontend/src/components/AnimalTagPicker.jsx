@@ -1,12 +1,11 @@
-import { animalSearchText } from '../lib/animalSearch';
-import React, { useEffect, useState } from 'react';
+import AnimalTags from './AnimalTags';
+import useTagSearch from '../lib/useTagSearch';
+import React, { useState, useRef } from 'react';
 import { Check, X } from '@phosphor-icons/react';
-import { searchAnimals } from '../lib/api';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from './ui/command';
 import { Badge } from './ui/badge';
 import { Input } from './ui/input';
-import { Skeleton } from './ui/skeleton';
 import { cn } from '../lib/utils';
 
 // Comma-separated tag string <-> array. The event payload keeps the string form.
@@ -19,10 +18,8 @@ export function parseTags(value) {
  * Searchable multi-select of REGISTERED ACTIVE animals. The value is a controlled
  * comma-separated tag string, so it drops in wherever a free-text tag input was used.
  *
- * Props: locationId, species, categoryId (optional, client-side filter), sex (optional,
- * client-side filter), value, onChange(string), placeholder, maxSelect (optional), testId,
+ * Props: locationId, species, categoryId and sex (optional server filters), value, onChange(string), placeholder, maxSelect (optional), testId,
  * status (default 'active'; pass null to list animals of every status, e.g. when editing a past event).
- * If the animals fetch fails it falls back to a plain text input so events can still be saved.
  */
 function AnimalTagPicker({
   locationId,
@@ -31,31 +28,21 @@ function AnimalTagPicker({
   sex,
   value,
   onChange,
-  placeholder = 'Search animals by tag or name...',
+  placeholder = 'Search animals by tag...',
   maxSelect,
   testId,
   status = 'active',
   onAnimalsPicked,
 }) {
-  const [animals, setAnimals] = useState(null); // null while loading
-  const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const { animals, error: failed } = useTagSearch(query, {
+    location_id: locationId, species, ...(sex ? { sex } : {}),
+    ...(categoryId ? { category_id: categoryId } : {}), ...(status ? { status } : {}),
+  }, Boolean(locationId && species));
 
-  useEffect(function () {
-    if (!locationId || !species) {
-      setAnimals(null);
-      setFailed(false);
-      return undefined;
-    }
-    let cancelled = false;
-    setAnimals(null);
-    setFailed(false);
-    searchAnimals({ location_id: locationId, species: species, ...(status ? { status: status } : {}) })
-      .then(function (res) { if (!cancelled) setAnimals(res.data); })
-      .catch(function () { if (!cancelled) setFailed(true); });
-    return function () { cancelled = true; };
-  }, [locationId, species, status]);
-
+  const selectedRecords = useRef(new Map());
+  animals.forEach((animal) => selectedRecords.current.set(animal.tag_number, animal));
   const selected = parseTags(value);
 
   // Not usable yet: nothing to filter by
@@ -63,38 +50,14 @@ function AnimalTagPicker({
     return <Input disabled value="" placeholder="Select a location and species first" data-testid={testId} />;
   }
 
-  // Fallback: plain text input + warning (events must always be saveable)
-  if (failed) {
-    return (
-      <div className="space-y-1">
-        <Input
-          value={value || ''}
-          onChange={function (e) { onChange(e.target.value); }}
-          placeholder="Enter tag numbers (comma-separated for multiple)"
-          data-testid={testId}
-        />
-        <p className="text-xs text-amber-600">Could not load animals — enter tags manually</p>
-      </div>
-    );
-  }
-
-  if (animals === null) {
-    return <Skeleton className="h-10 w-full" data-testid={testId ? `${testId}-loading` : undefined} />;
-  }
-
-  const catId = categoryId ? Number(categoryId) : null;
-  const items = animals.filter(function (a) {
-    if (catId && a.category_id !== catId) return false;
-    if (sex && a.sex !== sex) return false;
-    return true;
-  });
+  const items = animals;
   const atMax = Boolean(maxSelect) && selected.length >= maxSelect;
 
   function emit(next) {
     onChange(next.join(', '));
     // Report the full animal records for the new selection (already loaded: no extra request)
     if (onAnimalsPicked) {
-      onAnimalsPicked(animals.filter(function (a) { return next.includes(a.tag_number); }));
+      onAnimalsPicked(next.map((tag) => selectedRecords.current.get(tag)).filter(Boolean));
     }
   }
 
@@ -175,12 +138,12 @@ function AnimalTagPicker({
           </div>
         </PopoverTrigger>
         <PopoverContent className="w-[var(--radix-popover-trigger-width)] min-w-[18rem] p-0" align="start">
-          <Command>
-            <CommandInput placeholder={placeholder} />
+          <Command shouldFilter={false}>
+            <CommandInput placeholder={placeholder} value={query} onValueChange={setQuery} />
             <CommandList>
               {items.length === 0 ? (
                 <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                  No active animals found at this location
+                  {failed ? 'Could not load animals. Try again.' : 'No matching animals'}
                 </p>
               ) : (
                 <>
@@ -190,13 +153,13 @@ function AnimalTagPicker({
                     return (
                       <CommandItem
                         key={a.id}
-                        value={`${animalSearchText(a)} ${a.category_name_sw || ''}${a.is_temp_tag ? ' temp' : ''}`}
+                        value={String(a.id)}
                         onSelect={function () { toggle(a.tag_number); }}
                         disabled={!isSelected && atMax}
                         data-testid={`animal-option-${a.id}`}
                       >
                         <Check className={cn('mr-2 h-4 w-4', isSelected ? 'opacity-100' : 'opacity-0')} />
-                        <span className="font-semibold">{a.tag_number}</span>
+                        <AnimalTags animal={a} />
                         {a.is_temp_tag && (
                           <Badge
                             className="ml-2 rounded-full border-transparent bg-amber-100 px-1.5 py-0 text-[10px] font-semibold text-amber-800 shadow-none hover:bg-amber-100"

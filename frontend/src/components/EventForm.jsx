@@ -401,7 +401,7 @@ export function EventFormItem({ event, index, categories, locations, diseases, l
               maxSelect={1}
               value={event.mother_tag || ''}
               onChange={(v) => onUpdate(index, 'mother_tag', v)}
-              placeholder="Search dam by tag or name..."
+              placeholder="Search dam by tag..."
               testId={`mother-tag-${index}`}
               status={pickerStatus}
             />
@@ -567,7 +567,7 @@ export function EventFormItem({ event, index, categories, locations, diseases, l
               maxSelect={1}
               value={event.mother_tag || ''}
               onChange={(v) => onUpdate(index, 'mother_tag', v)}
-              placeholder="Search dam by tag or name..."
+              placeholder="Search dam by tag..."
               testId={`abortion-mother-tag-${index}`}
               status={pickerStatus}
             />

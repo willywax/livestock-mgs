@@ -1,4 +1,4 @@
-import { matchesAnimalTag } from '../lib/animalSearch';
+import AnimalTagPicker from './AnimalTagPicker';
 import React, { useState } from 'react';
 import { toast } from 'sonner';
 import { createReproductiveEvent, getAnimals } from '../lib/api';
@@ -48,8 +48,7 @@ export default function ReproductiveEventDialog({ animal, onClose, onSaved, init
         data.service_type = form.service_type;
         if (form.bull_tag.trim()) {
           const tag = form.bull_tag.trim();
-          const { data: candidates } = await getAnimals({ search: tag, species: animal.species });
-          const matches = candidates.filter((item) => item.sex === 'male' && matchesAnimalTag(item, tag));
+          const { data: matches } = await getAnimals({ search: tag, species: animal.species, sex: 'male' });
           if (matches.length !== 1) {
             toast.error(matches.length ? 'This tag matches multiple males. Use a unique tag.' : 'No male animal found with that tag for this species.');
             return;
@@ -91,7 +90,8 @@ export default function ReproductiveEventDialog({ animal, onClose, onSaved, init
           {type === 'service' && <>
             {select('service_type', 'Type', [['natural', 'Natural'], ['ai', 'AI']])}
             <div className="space-y-2"><Label htmlFor="repro-bull">{getTerms(animal.species).male} tag number (optional)</Label>
-              <Input id="repro-bull" value={form.bull_tag} disabled={busy} onChange={(e) => field('bull_tag', e.target.value)} /></div>
+              <AnimalTagPicker locationId={animal.location_id} species={animal.species} sex="male" maxSelect={1}
+                value={form.bull_tag} onChange={(value) => field('bull_tag', value)} placeholder="Search sire tag" /></div>
           </>}
           <div className="space-y-2"><Label htmlFor="repro-notes">Notes (optional)</Label>
             <Textarea id="repro-notes" value={form.notes} disabled={busy} onChange={(e) => field('notes', e.target.value)} /></div>
