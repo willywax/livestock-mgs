@@ -11,3 +11,5 @@ CSV born rows require `mother_tag`; use `temp=true` for an untagged live offspri
 Animals → To tag lists active temporary-tag animals with no active permanent identifier. Age is measured from birth date (acquisition date for older records without a birth date). Amber begins at 30 days; red begins after the configured maximum. Retagging retains the temporary identifier as inactive history.
 
 Registered offspring cannot be removed by deleting their birth or changing it to another event type. Correct their sex through the animal register. Daily logs containing a structured birth cannot change farm or date. These guards prevent orphaned animal and stock records; historical unstructured records retain their existing representation.
+
+Historical calves: `feat/calving` adds `scripts/backfill_calvings.py`, which infers unambiguous dams for old calves and creates their calving cycles (decision 0013). This replaces the "do not infer historical dams" rule above for that script only; `add_birth_tags.sql` still infers nothing.

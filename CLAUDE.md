@@ -17,6 +17,7 @@ Configure `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `REACT_APP_BACKEND_URL` 
 | Frontend build (+ESLint) | `npm run build` (frontend) | works (2026-11-08, compiled; warnings not reviewed). Overwrites ignored `frontend/build/` |
 | Frontend tests | `npm test -- --watchAll=false` (frontend) | no test files exist |
 | Migrations | none. See Schema safety | n/a |
+| Calving backfill | `python -m scripts.backfill_calvings --dry-run`, then without the flag (backend) | not run on any database; owner runs it against the test DB first (decision 0013). Writes data in one transaction |
 | Deploy | `gcloud ...` in README_DEPLOY_GCP.md, frontend/cloudbuild.yaml | not verified; only via `/release`, only when asked |
 Live-HTTP tests (`backend/tests/test_disease_events.py`, `test_csv_import.py`, `test_dashboard_analytics.py`, root `backend_test.py`) call a URL from `REACT_APP_BACKEND_URL` (one falls back to a remote host). Never run them unless that URL is the local test backend.
 

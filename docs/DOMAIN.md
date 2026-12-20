@@ -34,3 +34,8 @@ The board covers active registered females, with overlapping categories rather t
 - Needs a birth date for age rules. Source stock must be at least 1 at the animal's location, otherwise the confirm is refused (409) rather than driving stock negative.
 - First calving only fires for a female whose current category is the rule's source (Mitamba) and who has no earlier `first_calving` transition.
 - UI: Animals > Transition Queue (`/animals/transitions`, admin and data entry) lists due animals per rule with a farm/species filter; selecting rows and confirming calls the bulk-confirm route. Thresholds are edited by an admin in Settings > Category Transition Rules. An animal's profile shows its last category changes under "Category history".
+
+## Calvings and calving rate (2026-12-20, decision 0013)
+- A calving is one `reproductive_cycles` row with an actual calving date. Same dam, births within 2 days = one calving (twins); a twin count is the number of calvings with two or more offspring.
+- Cows calved = distinct dams. Born = offspring of those calvings (live + stillbirths); a calving recorded without offspring counts as one.
+- Calving rate (calendar year Jan-Dec) = calves born from 1 Jan to the report end date ÷ breeding females on 1 Jan, by farm and species. Breeding females = Koo and Mitamba females at breeding age on 1 Jan (cattle 24 months, sheep and goats 18), alive and on the farm that day (location from the move log). The previous year's figure covers the same window and is shown only when that year has any calving.

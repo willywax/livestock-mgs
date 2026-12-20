@@ -80,102 +80,77 @@ async def test_calving_report(client, db_session):
     await cycle(db_session, dam_goat, 1, calving_outcome=CalvingOutcome.LIVE_CALF, **day(12))
     await cycle(db_session, dam1, 3, calving_outcome=CalvingOutcome.LIVE_CALF, status=CS.PREGNANT)  # no date: excluded
 
-    body = (await get(client, "/api/reports/calving")).json()
-    assert body["summary"] == {"total": 5, "live": 3, "stillbirths": 1, "assisted": 2}
+    year = "date_from=2024-01-01&date_to=2024-12-31"
+    body = (await get(client, f"/api/reports/calving?{year}")).json()
+    assert body["summary"] == {"calvings": 5, "cows_calved": 3, "born": 5, "live": 3, "stillbirths": 2,
+                               "twins": 0, "avg_interval_days": 133.3}  # (380 + 10 + 10) / 3
     assert [r["calved_date"] for r in body["rows"]] == [f"2024-01-{d}" for d in ("20", "15", "12", "10", "05")]
     first_live = next(r for r in body["rows"] if r["calved_date"] == "2024-01-10")
-    assert first_live["dam_tag"] == "D1" and first_live["dam_tags"] == [{"id_type": "EID", "id_value": "EID-1"}]
-    assert first_live["calf_tag"] == "CALF1" and first_live["calf_tags"] == [{"id_type": "UHF_TAG", "id_value": "UHF-C"}]
+    assert first_live["dam_id"] == dam1 and first_live["dam_tag"] == "D1"
+    assert first_live["dam_tags"] == [{"id_type": "EID", "id_value": "EID-1"}]
     assert first_live["calving_outcome"] == "LIVE_CALF" and first_live["calving_interval_days"] == 380
-    assert first_live["calf_sex"] == "male" and first_live["calf_status"] == "dead"
-    assert first_live["location_name"] and first_live["species"] == "cattle"
+    assert first_live["calves"] == [{"animal_id": calf, "tag": "CALF1", "tags": [{"id_type": "UHF_TAG", "id_value": "UHF-C"}],
+                                     "sex": "male", "outcome": "LIVE", "status": "dead"}]
+    assert first_live["farm_name"] == "Test Farm" and first_live["species"] == "cattle"
+    still = next(r for r in body["rows"] if r["calved_date"] == "2024-01-20")
+    assert (still["born"], still["live"], still["stillbirths"], still["calves"]) == (1, 0, 1, [])
 
-    only_goat = (await get(client, f"/api/reports/calving?location_id={other_loc}")).json()
-    assert only_goat["summary"]["total"] == 1 and only_goat["rows"][0]["dam_tag"] == "G1"
-    assert (await get(client, "/api/reports/calving?species=goat")).json()["summary"]["total"] == 1
+    only_goat = (await get(client, f"/api/reports/calving?farm={other_loc}&{year}")).json()
+    assert only_goat["summary"]["calvings"] == 1 and only_goat["rows"][0]["dam_tag"] == "G1"
+    assert (await get(client, f"/api/reports/calving?species=goat&{year}")).json()["summary"]["calvings"] == 1
     ranged = (await get(client, "/api/reports/calving?date_from=2024-01-10&date_to=2024-01-15")).json()
-    assert ranged["summary"]["total"] == 3
+    assert ranged["summary"]["calvings"] == 3
     assert (await get(client, "/api/reports/calving?date_from=2024-02-01&date_to=2024-01-01")).status_code == 400
     assert (await get(client, "/api/reports/calving?species=dragon")).status_code == 422
 
 
-async def test_calving_report_includes_calf_linked_to_dam_without_cycle(client, db_session):
-    """A calf whose dam is known (animals.mother_tag) but has no reproductive_cycles row still counts."""
-    dam = await animal(db_session, "DAM-X")
-    # Earlier calving recorded as a cycle with a missing outcome and no stored interval.
-    await cycle(db_session, dam, 1, actual_calving_date=date(2023, 3, 1), status=CS.CALVED)
-    calf = await animal(db_session, "CALF-X", sex=AnimalSex.MALE, mother_tag=" dam-x ",
-                        birth_date=date(2024, 3, 1))
-
-    body = (await get(client, "/api/reports/calving?species=Cattle")).json()
-    assert body["summary"] == {"total": 2, "live": 1, "stillbirths": 0, "assisted": 0}
-    new, old = body["rows"]
-    assert new["calved_date"] == "2024-03-01" and new["dam_tag"] == "DAM-X"
-    assert new["calf_tag"] == "CALF-X" and new["calf_sex"] == "male" and new["calf_status"] == "active"
-    assert new["calving_outcome"] == "LIVE_CALF" and new["calving_interval_days"] == 366
-    assert new["dam_tags"] == [{"id_type": "TAG_NUMBER", "id_value": "DAM-X"}]
-    assert new["calf_tags"] == [{"id_type": "TAG_NUMBER", "id_value": "CALF-X"}]
-    assert old["calved_date"] == "2023-03-01" and old["calving_outcome"] == "UNKNOWN"
-    assert old["calving_interval_days"] is None and old["calf_tag"] is None
-    # Calf already linked to a cycle is reported once, through the cycle.
-    await cycle(db_session, dam, 2, actual_calving_date=date(2024, 3, 1), calf_animal_id=calf,
-                calving_outcome=CalvingOutcome.ASSISTED_LIVE, status=CS.CALVED)
-    again = (await get(client, "/api/reports/calving?date_from=2024-01-01")).json()
-    assert again["summary"] == {"total": 1, "live": 1, "stillbirths": 0, "assisted": 1}
-    assert again["rows"][0]["calving_interval_days"] == 366  # previous calving lies outside the range
+async def test_calving_report_default_range_and_this_month(client, db_session):
+    """Default 1 Jan this year -> today (TODAY = 2026-12-08); a This month range keeps December only."""
+    dam = await animal(db_session, "RANGE")
+    for n, d in enumerate([date(2025, 12, 31), date(2026, 1, 1), date(2026, 11, 30), date(2026, 12, 1),
+                           date(2026, 12, 9)], start=1):
+        await cycle(db_session, dam, n, actual_calving_date=d, status=CS.CALVED, calving_outcome=CalvingOutcome.LIVE_CALF)
+    body = (await get(client, "/api/reports/calving")).json()
+    assert (body["date_from"], body["date_to"]) == ("2026-01-01", "2026-12-08")
+    assert [r["calved_date"] for r in body["rows"]] == ["2026-12-01", "2026-11-30", "2026-01-01"]
+    month = (await get(client, "/api/reports/calving?date_from=2026-12-01&date_to=2026-12-31")).json()
+    assert [r["calved_date"] for r in month["rows"]] == ["2026-12-09", "2026-12-01"]
+    assert month["rows"][1]["calving_interval_days"] == 1  # previous calving (30 Nov) is outside the range
 
 
-async def test_calving_report_includes_daily_log_birth(client, db_session):
-    """Births recorded only through the daily log (no cycle, no mother_tag on the calf) are reported."""
-    dam = await animal(db_session, "MUM")
+async def test_calving_report_daily_log_twins_count_once(client, db_session):
+    """A daily-log birth with two offspring is one calving: one row, born 2, one cow, one twin set."""
+    await animal(db_session, "MUM")
     cat = await category_id(db_session, CATTLE)
     log = await make_daily_log(db_session, FARM_ID, date(2026, 11, 1))
-    r = await post_event(client, log, event_type="birth", species="cattle", count=1, category_id=cat,
-                         mother_tag="MUM", offspring=[dict(outcome="LIVE", tag="KID-1", sex="female")])
+    r = await post_event(client, log, event_type="birth", species="cattle", count=2, category_id=cat,
+                         mother_tag="MUM", offspring=[dict(outcome="LIVE", tag="KID-1", sex="female"),
+                                                      dict(outcome="STILLBIRTH", sex="male")])
     assert r.status_code == 200 and not r.json()["sync_warnings"], r.text
 
     body = (await get(client, "/api/reports/calving")).json()
-    assert body["summary"]["total"] == 1 and body["summary"]["live"] == 1
+    assert body["summary"] == {"calvings": 1, "cows_calved": 1, "born": 2, "live": 1, "stillbirths": 1,
+                               "twins": 1, "avg_interval_days": None}
     row = body["rows"][0]
-    assert (row["dam_tag"], row["calf_tag"], row["calved_date"]) == ("MUM", "KID-1", "2026-11-01")
-    assert row["calving_outcome"] == "LIVE_CALF"
-    # The same calving also entered as a cycle on the same date is not double counted.
-    # The daily-log save already created the single cycle and calf link.
-    body = (await get(client, "/api/reports/calving")).json()
-    assert body["summary"]["total"] == 1
-    assert body["rows"][0]["calf_tag"] == "KID-1"  # the cycle had no calf: the event's calf fills it
+    assert (row["dam_tag"], row["calved_date"], row["calving_outcome"]) == ("MUM", "2026-11-01", "LIVE_CALF")
+    assert [(c["tag"], c["outcome"]) for c in row["calves"]] == [("KID-1", "LIVE"), (None, "STILLBIRTH")]
 
 
-async def test_calving_report_includes_standalone_and_unlinked_births(client, db_session):
-    """Reproduction-page CALVING events, and daily-log births saved before the dam was registered."""
-    cat = await category_id(db_session, CATTLE)
-    log = await make_daily_log(db_session, FARM_ID, date(2026, 10, 5))
-    # Legacy count-only data is still reportable, but new writes require a registered dam.
-    db_session.add(Event(daily_log_id=log, event_type=EventType.BIRTH, species=CATTLE,
-                         count=1, category_id=cat, mother_tag='Late-Cow', offspring_tags='LC-CALF'))
-    await animal(db_session, 'LC-CALF', mother_tag='LATE-COW', birth_date=date(2026, 10, 5))
-    late = await animal(db_session, "LATE-COW")
+async def test_calving_report_ignores_sources_without_a_cycle(client, db_session):
+    """Single source: standalone CALVING events and unlinked calves appear only after the backfill."""
     cow = await animal(db_session, "SOLO")
-    db_session.add_all([
-        ReproductiveEvent(animal_id=cow, event_type=ReproductiveEventType.CALVING,
-                          event_date=date(2025, 2, 1), calving_outcome="stillbirth"),
-        ReproductiveEvent(animal_id=cow, event_type=ReproductiveEventType.CALVING,
-                          event_date=date(2026, 2, 1), calving_outcome="live"),
-        ReproductiveEvent(animal_id=late, event_type=ReproductiveEventType.CALVING,
-                          event_date=date(2026, 10, 5)),  # same calving as the daily-log birth
-        ReproductiveEvent(animal_id=cow, event_type=ReproductiveEventType.PD_TEST, event_date=date(2026, 5, 1)),
-    ])
+    await animal(db_session, "SOLO-CALF", mother_tag="solo", birth_date=date(2026, 2, 1))
+    db_session.add(ReproductiveEvent(animal_id=cow, event_type=ReproductiveEventType.CALVING,
+                                     event_date=date(2026, 3, 1), calving_outcome="live"))
     await db_session.commit()
+    assert (await get(client, "/api/reports/calving")).json()["rows"] == []
 
-    body = (await get(client, "/api/reports/calving")).json()
-    assert body["summary"] == {"total": 3, "live": 2, "stillbirths": 1, "assisted": 0}
-    rows = {(r["dam_tag"], r["calved_date"]): r for r in body["rows"]}
-    assert set(rows) == {("LATE-COW", "2026-10-05"), ("SOLO", "2026-02-01"), ("SOLO", "2025-02-01")}
-    assert rows[("LATE-COW", "2026-10-05")]["calf_tag"] == "LC-CALF"
-    assert rows[("LATE-COW", "2026-10-05")]["calving_outcome"] == "LIVE_CALF"
-    solo = rows[("SOLO", "2026-02-01")]
-    assert solo["calving_outcome"] == "LIVE_CALF" and solo["calving_interval_days"] == 365
-    assert solo["calf_tag"] is None and rows[("SOLO", "2025-02-01")]["calving_outcome"] == "STILLBIRTH"
+    from services.calving import backfill_calvings
+    stats = await backfill_calvings(db_session)
+    await db_session.commit()
+    assert stats["dams_from_mother_tag"] == 1 and stats["standalone_calvings_not_backfilled"] == 1
+    rows = (await get(client, "/api/reports/calving")).json()["rows"]
+    assert [(r["dam_tag"], r["calved_date"], r["source"]) for r in rows] == [("SOLO", "2026-02-01", "BACKFILL")]
 
 
 async def test_reproductive_status_report(client, db_session):

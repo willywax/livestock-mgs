@@ -63,6 +63,10 @@ async def apply_additive_ddl() -> None:
             "lifetime_calvings INTEGER",
         ):
             await conn.execute(text(f"ALTER TABLE animals ADD COLUMN IF NOT EXISTS {definition}"))
+        # Marks cycles created by the calving backfill (migrations/add_cycle_source.sql).
+        await conn.execute(text(
+            "ALTER TABLE reproductive_cycles ADD COLUMN IF NOT EXISTS source VARCHAR(20)"
+        ))
         # create_all() does not add indexes to existing tables.
         await conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_animals_registry_tag_id ON animals (registry_tag_id)"

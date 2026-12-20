@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { format, subDays } from 'date-fns';
+import {
+  format, subDays, subMonths, subYears, startOfMonth, endOfMonth, startOfYear, endOfYear,
+} from 'date-fns';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   ChartBar, CalendarBlank, Baby, Skull, CurrencyCircleDollar, Warning, FirstAid, Clock,
@@ -41,29 +44,84 @@ function errorText(error) {
   return typeof detail === 'string' ? detail : 'Could not load this report. Please retry.';
 }
 
-function csvCell(v) {
+function csvCell(v, text = false) {
   const s = v === null || v === undefined ? '' : String(v);
+  // Text columns (tags) are written as ="..." so spreadsheet apps keep leading zeros and long numbers.
+  if (text && s !== '') return `"=""${s.replace(/"/g, '""""')}"""`;
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-function downloadCsv(name, result) {
-  const lines = [];
-  (result.stats || []).forEach((s) => lines.push([s.label, s.value].map(csvCell).join(',')));
-  (result.tables || []).forEach((t) => {
-    if (lines.length) lines.push('');
-    if (t.title) lines.push(csvCell(t.title));
-    lines.push(t.columns.map((c) => csvCell(c.label)).join(','));
-    t.rows.forEach((r) => lines.push(t.columns.map((c) => csvCell(c.value(r))).join(',')));
-  });
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+function saveFile(name, ext, type, body) {
+  const blob = new Blob([body], { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${name}-${ymd(new Date())}.csv`;
+  a.download = `${name}-${ymd(new Date())}.${ext}`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+function downloadCsv(name, result) {
+  const lines = [];
+  (result.stats || []).forEach((s) => lines.push([s.label, s.value].map((v) => csvCell(v)).join(',')));
+  (result.tables || []).forEach((t) => {
+    if (lines.length) lines.push('');
+    if (t.title) lines.push(csvCell(t.title));
+    lines.push(t.columns.map((c) => csvCell(c.label)).join(','));
+    t.rows.forEach((r) => lines.push(t.columns.map((c) => csvCell(c.value(r), c.text)).join(',')));
+  });
+  saveFile(name, 'csv', 'text/csv;charset=utf-8;', lines.join('\n'));
+}
+
+// Excel 2003 XML (SpreadsheetML): opens in Excel and LibreOffice without a library. Text columns are
+// typed String so tags keep leading zeros; other numeric values are typed Number.
+function xmlEscape(v) {
+  return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function xlsCell(v, text = false) {
+  if (v === null || v === undefined || v === '' || v === '—') return '<Cell/>';
+  const isNumber = !text && typeof v === 'number' && Number.isFinite(v);
+  return `<Cell><Data ss:Type="${isNumber ? 'Number' : 'String'}">${xmlEscape(v)}</Data></Cell>`;
+}
+
+function downloadExcel(name, result) {
+  const row = (cells) => `<Row>${cells.join('')}</Row>`;
+  const sheetName = (title) => xmlEscape(title.replace(/[:\\/?*[\]]/g, ' ').slice(0, 31));
+  const sheet = (title, rows) => `<Worksheet ss:Name="${sheetName(title)}"><Table>${rows.join('')}</Table></Worksheet>`;
+  const sheets = [];
+  if ((result.stats || []).length) {
+    sheets.push(sheet('Summary', result.stats.map((s) => row([xlsCell(s.label), xlsCell(s.value)]))));
+  }
+  (result.tables || []).forEach((t, i) => {
+    sheets.push(sheet(i === 0 ? 'Rows' : `Table ${i + 1}`, [
+      ...(t.title ? [row([xlsCell(t.title)])] : []),
+      row(t.columns.map((c) => xlsCell(c.label))),
+      ...t.rows.map((r) => row(t.columns.map((c) => xlsCell(c.value(r), c.text)))),
+    ]));
+  });
+  const body = '<?xml version="1.0"?>\n<?mso-application progid="Excel.Sheet"?>\n'
+    + '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'
+    + `${sheets.join('')}</Workbook>`;
+  saveFile(name, 'xls', 'application/vnd.ms-excel', body);
+}
+
+// Date presets for reports with the 'preset' filter. 'This' periods end today.
+const PRESETS = [
+  ['this_month', 'This month'], ['last_month', 'Last month'], ['this_year', 'This year'],
+  ['last_year', 'Last year'], ['custom', 'Custom'],
+];
+
+function presetRange(f, today = new Date()) {
+  switch (f.preset) {
+    case 'this_month': return { from: startOfMonth(today), to: today };
+    case 'last_month': { const m = subMonths(today, 1); return { from: startOfMonth(m), to: endOfMonth(m) }; }
+    case 'last_year': { const y = subYears(today, 1); return { from: startOfYear(y), to: endOfYear(y) }; }
+    case 'custom': return f.range;
+    default: return { from: startOfYear(today), to: today };
+  }
 }
 
 const locParam = (f) => (f.location ? { location_id: f.location } : {});
@@ -210,30 +268,74 @@ const REPORTS = [
   },
   {
     id: 'calving', group: 'Breeding Reports', name: 'Calving Report', icon: Baby,
-    description: 'Calvings with outcome, interval and calf details.',
-    filters: ['location', 'species', 'range', 'allDates'],
+    description: 'Calvings with their calves, interval and the calendar-year calving rate.',
+    filters: ['location', 'species', 'preset'],
     async run(f) {
-      const { data } = await getCalvingReport({ ...locParam(f), ...speciesParam(f), ...optionalRange(f) });
+      const range = presetRange(f);
+      const { data } = await getCalvingReport({
+        ...(f.location ? { farm: f.location } : {}), ...speciesParam(f),
+        date_from: ymd(range.from), date_to: ymd(range.to),
+      });
       const s = data.summary;
+      const rate = data.rate;
+      const prevYear = rate.year - 1;
+      const hasPrev = Boolean(rate.previous_as_of);
+      const ratePct = (v) => (v === null || v === undefined ? '—' : `${Number(v).toFixed(1)}%`);
+      const period = `1 Jan – ${day(rate.as_of)}`;
       return {
         stats: [
-          { label: 'Calvings', value: s.total }, { label: 'Live', value: s.live },
-          { label: 'Stillbirths', value: s.stillbirths }, { label: 'Assisted', value: s.assisted },
+          { label: 'Cows calved', value: s.cows_calved }, { label: 'Calves born', value: s.born },
+          { label: 'Live', value: s.live }, { label: 'Stillbirths', value: s.stillbirths },
+          { label: 'Twin calvings', value: s.twins }, { label: 'Avg interval (days)', value: dash(s.avg_interval_days) },
+          { label: `Calving rate ${rate.year} (${period})`, value: ratePct(rate.total.rate) },
+          ...(hasPrev ? [{ label: `Same period ${prevYear}`, value: ratePct(rate.total.prev_rate) }] : []),
         ],
-        tables: [{
-          title: 'Calvings', empty: 'No calvings found for these filters.', rows: data.rows,
-          columns: [
-            { label: 'Date', value: (r) => day(r.calved_date) },
-            { label: 'Dam', value: (r) => animalText(r.dam_tag, r.dam_tags) },
-            { label: 'Location', value: (r) => dash(r.location_name) },
-            { label: 'Species', value: (r) => speciesName(r.species) },
-            { label: 'Outcome', value: (r) => pretty(r.calving_outcome) },
-            { label: 'Interval (days)', right: true, value: (r) => dash(r.calving_interval_days) },
-            { label: 'Calf', value: (r) => (r.calf_tag ? animalText(r.calf_tag, r.calf_tags) : '—') },
-            { label: 'Calf sex', value: (r) => pretty(r.calf_sex) },
-            { label: 'Calf status', value: (r) => pretty(r.calf_status) },
-          ],
-        }],
+        tables: [
+          {
+            title: `Calvings ${day(data.date_from)} to ${day(data.date_to)}`,
+            empty: 'No calvings found for these filters.', rows: data.rows,
+            columns: [
+              { label: 'Date', value: (r) => day(r.calved_date) },
+              {
+                label: 'Dam', text: true, value: (r) => r.dam_tag,
+                render: (r) => (
+                  <Link to={`/animals/${r.dam_id}`} className="font-medium text-[#2D5A27] underline-offset-2 hover:underline">
+                    {r.dam_tag}
+                  </Link>
+                ),
+              },
+              { label: 'Farm', value: (r) => dash(r.farm_name) },
+              { label: 'Species', value: (r) => speciesName(r.species) },
+              { label: 'Outcome', value: (r) => pretty(r.calving_outcome) },
+              { label: 'Born', right: true, value: (r) => r.born },
+              { label: 'Live', right: true, value: (r) => r.live },
+              {
+                label: 'Calf tags', text: true,
+                value: (r) => r.calves.map((c) => c.tag || (c.outcome === 'STILLBIRTH' ? 'stillborn' : 'untagged')).join(', '),
+              },
+              { label: 'Calf sex', value: (r) => r.calves.map((c) => c.sex || '?').join(', ') },
+              { label: 'Interval (days)', right: true, value: (r) => dash(r.calving_interval_days) },
+              { label: 'Source', value: (r) => (r.source === 'BACKFILL' ? 'Backfill' : 'Recorded') },
+            ],
+          },
+          {
+            title: `Calving rate ${rate.year} (${period}): calves born ÷ breeding females (Koo + Mitamba at breeding age) on 1 Jan`,
+            empty: 'No breeding females or calvings for these filters.',
+            rows: [...rate.rows, { ...rate.total, farm_name: 'All', isTotal: true }],
+            columns: [
+              { label: 'Farm', value: (r) => dash(r.farm_name) },
+              { label: 'Species', value: (r) => (r.isTotal ? (r.species ? speciesName(r.species) : 'All') : speciesName(r.species)) },
+              { label: 'Calves born', right: true, value: (r) => r.calves_born },
+              { label: 'Breeding females 1 Jan', right: true, value: (r) => r.breeding_females },
+              { label: 'Rate', right: true, value: (r) => ratePct(r.rate) },
+              ...(hasPrev ? [
+                { label: `Born ${prevYear} (to ${day(rate.previous_as_of).slice(5)})`, right: true, value: (r) => r.prev_calves_born },
+                { label: `Females 1 Jan ${prevYear}`, right: true, value: (r) => r.prev_breeding_females },
+                { label: `Rate ${prevYear}`, right: true, value: (r) => ratePct(r.prev_rate) },
+              ] : []),
+            ],
+          },
+        ],
       };
     },
   },
@@ -466,6 +568,19 @@ function FilterBar({ report, filters, setFilters, locations }) {
           </select>
         </label>
       )}
+      {has('preset') && (
+        <label className="text-xs text-muted-foreground">Period
+          <select value={filters.preset} onChange={(e) => set({ preset: e.target.value })} className={selectCls} data-testid="report-preset">
+            {PRESETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </label>
+      )}
+      {has('preset') && filters.preset === 'custom' && (
+        <div className="space-y-1">
+          <span className="text-xs text-muted-foreground">Date range</span>
+          <DateRangePicker value={filters.range} onChange={(range) => { if (range?.from && range?.to) set({ range }); }} />
+        </div>
+      )}
       {has('horizon') && (
         <label className="text-xs text-muted-foreground">Due within
           <select value={filters.horizon} onChange={(e) => set({ horizon: Number(e.target.value) })} className={selectCls}>
@@ -539,7 +654,7 @@ function ResultTable({ table }) {
           <TableBody>
             {table.rows.map((row, i) => (
               <TableRow key={i}>
-                {table.columns.map((c) => <TableCell key={c.label} className={c.right ? 'text-right' : ''}>{c.value(row)}</TableCell>)}
+                {table.columns.map((c) => <TableCell key={c.label} className={c.right ? 'text-right' : ''}>{c.render ? c.render(row) : c.value(row)}</TableCell>)}
               </TableRow>
             ))}
             {!table.rows.length && (
@@ -557,10 +672,10 @@ function hasData(result) {
 }
 
 function DetailPanel({ report, locations }) {
-  // allDates starts on: only the Calving and Abortions reports read it, and their history is sparse,
+  // allDates starts on: only the Abortions report reads it, and their history is sparse,
   // so a 30-day window usually showed nothing. Untick it to apply the date range.
   const [filters, setFilters] = useState(() => ({
-    location: '', species: '', date: new Date(), horizon: 30, allDates: true, statuses: [],
+    location: '', species: '', date: new Date(), horizon: 30, allDates: true, statuses: [], preset: 'this_year',
     range: { from: subDays(new Date(), 30), to: new Date() },
   }));
   const [state, setState] = useState({ status: 'idle', result: null, error: '' });
@@ -610,6 +725,13 @@ function DetailPanel({ report, locations }) {
             onClick={() => downloadCsv(report.id, result)}
           >
             <Download className="h-4 w-4" />Export CSV
+          </Button>
+          <Button
+            variant="outline" className="gap-2" data-testid="export-excel-btn"
+            disabled={status !== 'done' || !hasData(result)}
+            onClick={() => downloadExcel(report.id, result)}
+          >
+            <Download className="h-4 w-4" />Export Excel
           </Button>
         </div>
 

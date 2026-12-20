@@ -56,6 +56,8 @@ backend/
 | `services/animal_sync.py` | 587 | Daily-log event -> animal register sync, temp tags, daily reproduction replay/backfill, reversal. Best-effort: failures are logged and never break the log save |
 | `services/transitions.py` | 286 | Seed rules, build queue, `_confirm_category_transition`, age helpers |
 | `services/reproduction.py` | 44 | `_apply_reproductive_status`, `_sync_cycle_calving_status` |
+| `services/calving.py` | 344 | `load_calvings`, `summarize`, `breeding_females`, `recompute_dams`, `backfill_calvings` (single calving source, decision 0013) |
+| `services/dam_resolution.py` | 109 | `_females_by_tag`, `_pick_dam` (moved from reports_router), `resolve_mother_tags`, `resolve_birth_event_dams` |
 | `services/mortality.py` | 14 | `_validate_death_cause` |
 | `services/common.py` | 41 | `_ANY_ROLE`, gestation/breeding constants, `_require_animal`, `_require_location`, `_CYCLE_LOAD` |
 | `services/seed.py` | 10 | `_seed_death_causes` (raw SQL, used by bootstrap) |
@@ -95,6 +97,7 @@ backend/
 | Register sync from events | `services/animal_sync.py` (+ `tests/test_sync.py`) |
 | Category transitions | `services/transitions.py`, `routers/transitions.py` |
 | Reproduction | `routers/reproductive_*.py`, `routers/bull_assignments.py`, `routers/bcs_records.py`, `services/reproduction.py`, `reports_router.py` |
+| Calving report / rate / backfill | `reports_router.py` (`/calving`), `services/calving.py`, `services/dam_resolution.py`, `scripts/backfill_calvings.py` (+ `tests/test_calving.py`) |
 | Reports / dashboard | `routers/reports.py`, `routers/dashboard.py`, `services/stock_snapshot.py` |
 | Startup DDL / seeds | `bootstrap.py`, `services/seed.py`, `seed_data.py` |
 | Auth / roles | `auth.py`, `routers/auth.py` (needs explicit approval, see CLAUDE.md) |

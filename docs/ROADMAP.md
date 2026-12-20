@@ -38,3 +38,6 @@ animal links, replay on edit/delete, and a lazy paginated Daily Log Timeline.
 SQLite backend suite: 228 passed; frontend: 26 passed. Production build passes.
 Production SQL migrations and GCP deployment completed for `9e88f27`; optional
 historical-link backfill remains available. See DAILY_REPRODUCTIVE_SYNC.md.
+
+## Calving report single source (2026-12-20, branch `feat/calving`)
+Done: backfill script, cycles-only `GET /api/reports/calving` with calves per calving, calving rate with last-year comparison, Reports page presets, dam links and CSV/Excel export (decision 0013). Open: run the backfill dry run on the test DB, then production (owner); decide whether calf-less historical calvings (count-only BIRTH events, standalone CALVING events) should become cycles; browser check of the Calving Report.

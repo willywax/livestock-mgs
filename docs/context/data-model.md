@@ -229,6 +229,7 @@ New enums: `ServiceType {natural, ai}`, `PDResult {pregnant, open, repeat}`, `Re
 - `calf_sex: SQLEnum(AnimalSex) ?`; `calf_animal_id: Integer ? [FK animals.id]`; `abortion_stage: SQLEnum(AbortionStage) ?`.
 - `bcs_at_service`, `bcs_at_calving: Numeric(3,1) ?` (API validates 1.0-5.0).
 - `calving_interval_days`, `days_to_service: Integer ?` (computed on save from the previous cycle that has an `actual_calving_date`).
+- `source: String(20) ?` (added 2026-12-20 via startup `ADD COLUMN IF NOT EXISTS` and migrations/add_cycle_source.sql): `BACKFILL` when created by scripts/backfill_calvings.py; NULL for API/UI rows. Read by `/api/reports/calving`. The backfill also writes `animals.dam_id`, `animals.birth_date` (only when NULL), `animals.birth_cycle_id`, `calf_animal_id` (only when NULL) and the dam totals (decision 0013).
 - `status: SQLEnum(ReproductiveCycleStatus) ! [default OPEN]`; `notes: Text ?`; `created_by: Integer ? [FK users.id]`; `created_at`, `updated_at: DateTime(timezone=True)`.
 - Constraint: `uq_repro_cycle (animal_id, cycle_number)`. Relationships: `animal`, `bull_assignment`, `calf`.
 

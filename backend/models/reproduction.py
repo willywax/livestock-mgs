@@ -54,6 +54,8 @@ class ReproductiveCycle(Base):
     calving_interval_days = Column(Integer, nullable=True)  # computed on save
     days_to_service = Column(Integer, nullable=True)        # computed on save
     status = Column(SQLEnum(ReproductiveCycleStatus), default=ReproductiveCycleStatus.OPEN, nullable=False)
+    # Who created the row when not the API: 'BACKFILL' (scripts/backfill_calvings.py); NULL = API/UI.
+    source = Column(String(20), nullable=True)
     notes = Column(Text, nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

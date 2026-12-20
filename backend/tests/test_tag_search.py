@@ -102,6 +102,6 @@ async def test_pd_import_and_reports_resolve_visual_alias(client, db_session):
     assert response.json()['matched'] == 1
     response = await client.get(f'/api/animals/{calf.id}', headers=auth('viewer'))
     assert response.json()['mother_animal_id'] == dam.id
-    from reports_router import _resolve_tagged_calves
-    rows = await _resolve_tagged_calves(db_session)
+    from services.dam_resolution import resolve_mother_tags
+    rows = await resolve_mother_tags(db_session)
     assert (calf.id, dam.id, date(2026, 11, 1)) in rows
