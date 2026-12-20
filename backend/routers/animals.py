@@ -19,6 +19,7 @@ from sqlalchemy.orm import selectinload
 from services.common import REPEAT_BREEDER_THRESHOLD
 from services.stock import apply_event_to_stock
 from services.tag_search import tag_match
+from services.births import save_birth, retag_temporary
 from schemas.animals import MatchedTag
 
 router = APIRouter()
@@ -56,7 +57,8 @@ async def _animal_response_resolved(db: AsyncSession, animal: Animal) -> AnimalR
 
 def _animal_response(animal: Animal, mother_animal_id: Optional[int] = None) -> AnimalResponse:
     return AnimalResponse(
-        mother_animal_id=mother_animal_id,
+        mother_animal_id=animal.dam_id or mother_animal_id,
+        dam_id=animal.dam_id, birth_farm_id=animal.birth_farm_id,
         id=animal.id,
         tag_number=animal.tag_number,
         name=animal.name,
@@ -97,9 +99,9 @@ async def download_animals_template(db: AsyncSession = Depends(get_db)):
     output = io.StringIO()
     writer = csv.writer(output)
 
-    writer.writerow(['tag_number', 'name', 'species', 'category', 'location', 'sex', 'birth_date', 'acquisition_type', 'acquisition_date', 'notes'])
+    writer.writerow(['tag_number', 'name', 'species', 'category', 'location', 'sex', 'birth_date', 'acquisition_type', 'acquisition_date', 'notes', 'mother_tag', 'temp', 'outcome'])
     sample_loc = locations[0].name if locations else 'Shamba Kuu'
-    writer.writerow(['T-001', 'Bella', 'cattle', 'Koo', sample_loc, 'female', '2023-01-15', 'born', '2023-01-15', 'First calf born this season'])
+    writer.writerow(['T-001', 'Bella', 'cattle', 'Ndama Jike', sample_loc, 'female', '2023-01-15', 'born', '2023-01-15', 'First calf born this season', 'EXISTING-DAM-TAG', 'false', 'LIVE'])
     writer.writerow(['T-002', '', 'cattle', 'Mitamba', sample_loc, 'female', '', 'bought', '2024-03-01', ''])
     writer.writerow(['G-001', '', 'goat', 'Koo', sample_loc, 'male', '', 'gift_in', '2024-06-01', ''])
 
@@ -107,6 +109,7 @@ async def download_animals_template(db: AsyncSession = Depends(get_db)):
     writer.writerow(['# REFERENCE - species: cattle, sheep, goat'])
     writer.writerow(['# REFERENCE - sex: male, female'])
     writer.writerow(['# REFERENCE - acquisition_type: born, bought, gift_in'])
+    writer.writerow(['# BIRTHS - mother_tag required; LIVE requires a unique tag or temp=true; STILLBIRTH creates no animal. Repeat dam and birth date for twins.'])
     writer.writerow(['# REFERENCE - dates: YYYY-MM-DD format (birth_date optional)'])
 
     writer.writerow([])
@@ -204,6 +207,15 @@ async def create_animal(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.DATA_ENTRY)),
 ):
+    if data.acquisition_type == AnimalAcquisitionType.BORN:
+        cycle = await save_birth(db, dam_tag=data.mother_tag, species=data.species, location_id=data.location_id,
+            birth_date=data.birth_date or data.acquisition_date, offspring=[dict(outcome='LIVE', sex=data.sex.value,
+                tag=data.tag_number, temp=data.temp)], user_id=current_user.id, append=True)
+        animal_id = cycle.offspring[-1]['animal_id']
+        animal = await db.get(Animal, animal_id)
+        animal.name, animal.notes, animal.father_tag = data.name, data.notes, data.father_tag
+        await db.commit()
+        return await get_animal(animal_id, db, current_user)
     dup = await db.execute(
         select(Animal).where(
             and_(
@@ -273,7 +285,7 @@ async def bulk_import_animals(
     for row_num, row in enumerate(reader, start=2):
         try:
             tag = row.get('tag_number', '').strip()
-            if not tag or tag.startswith('#'):
+            if tag.startswith('#') or (not tag and row.get('acquisition_type', '').strip().lower() != 'born'):
                 continue
 
             species_str = row.get('species', '').strip().lower()
@@ -327,6 +339,15 @@ async def bulk_import_animals(
                     errors.append(f"Row {row_num}: Invalid birth_date '{birth_date_str}'. Use YYYY-MM-DD")
                     continue
 
+            if acquisition_type == AnimalAcquisitionType.BORN:
+                await save_birth(db, dam_tag=row.get('mother_tag'), species=species, location_id=location.id,
+                    birth_date=birth_date or acquisition_date, offspring=[dict(
+                        outcome=(row.get('outcome') or 'LIVE').upper(), tag=tag, sex=sex.value,
+                        temp=row.get('temp', '').strip().lower() in {'true', '1', 'yes'})],
+                    user_id=current_user.id, append=True)
+                created += 1
+                continue
+
             dup = await db.execute(
                 select(Animal).where(
                     and_(
@@ -355,6 +376,9 @@ async def bulk_import_animals(
             ))
             created += 1
 
+        except HTTPException:
+            await db.rollback()
+            raise
         except Exception as e:
             errors.append(f"Row {row_num}: {str(e)}")
 
@@ -530,8 +554,7 @@ async def replace_animal_tag(
     if clash:
         raise HTTPException(status_code=409, detail="Tag already in use at this location")
 
-    animal.tag_number = new_tag
-    animal.is_temp_tag = False
+    await retag_temporary(db, animal, new_tag, current_user.id)
     animal.updated_at = datetime.now(timezone.utc)
     try:
         await db.commit()
@@ -552,6 +575,8 @@ async def update_animal(
     if not animal:
         raise HTTPException(status_code=404, detail="Animal not found")
 
+    if data.tag_number is not None and data.tag_number != animal.tag_number and animal.is_temp_tag:
+        await retag_temporary(db, animal, data.tag_number.strip(), current_user.id)
     if data.tag_number is not None and data.tag_number != animal.tag_number:
         check_loc = data.location_id if data.location_id is not None else animal.location_id
         dup = await db.execute(

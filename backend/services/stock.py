@@ -81,6 +81,12 @@ async def apply_event_to_stock(
 ):
     """Apply event changes to stock levels"""
     
+    if event_data.event_type == EventType.BIRTH and event_data.offspring:
+        for row in event_data.offspring:
+            if row['outcome'] == 'LIVE':
+                await adjust_stock(db, location_id, event_data.species, row['category_id'], 1)
+        return
+
     if event_data.event_type == EventType.TRANSFER:
         # Subtract from source location
         await adjust_stock(
@@ -144,6 +150,12 @@ async def reverse_event_stock(
 ):
     """Reverse event changes to stock levels (used when editing/deleting events)"""
     
+    if event_data.event_type == EventType.BIRTH and event_data.offspring:
+        for row in event_data.offspring:
+            if row['outcome'] == 'LIVE':
+                await adjust_stock(db, location_id, event_data.species, row['category_id'], -1)
+        return
+
     if event_data.event_type == EventType.TRANSFER:
         # Add back to source location
         await adjust_stock(
@@ -239,6 +251,10 @@ def event_stock_adjustments(
     if not event.is_stock_event:
         return adjustments
 
+    if event.event_type == EventType.BIRTH and event.offspring:
+        return [(log_location_id, event.species, row['category_id'], 1)
+                for row in event.offspring if row['outcome'] == 'LIVE']
+
     if event.event_type == EventType.TRANSFER:
         if event.from_location_id and event.category_id:
             adjustments.append((event.from_location_id, event.species, event.category_id, -event.count))
@@ -321,7 +337,8 @@ async def recompute_stock_levels(
             or_(
                 Event.category_id == category_id,
                 Event.from_category_id == category_id,
-                Event.to_category_id == category_id
+                Event.to_category_id == category_id,
+                Event.event_type == EventType.BIRTH,
             )
         )
 

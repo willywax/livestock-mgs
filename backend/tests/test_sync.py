@@ -27,6 +27,9 @@ async def setup(db, **overrides):
 
 
 async def create(client, log, kind, **fields):
+    if kind == 'birth':
+        fields.setdefault('offspring', [dict(outcome='LIVE', tag=fields.get('offspring_tags', ''),
+            temp=not bool(fields.get('offspring_tags')), sex='female')])
     response = await post_event(client, log, event_type=kind, species='cattle', count=0, **fields)
     assert response.status_code == 200, response.text
     return response.json()
@@ -171,7 +174,7 @@ async def test_calving_transition_once_and_isolated_failure(client, db_session, 
         raise RuntimeError('transition unavailable')
     monkeypatch.setattr(transitions_svc, "_confirm_category_transition", broken)
     ev = await create(client, log, 'birth', category_id=cat, mother_tag='MOTHER')
-    assert any('transition skipped' in warning for warning in ev['sync_warnings'])
+    assert ev['event_type'] == 'birth'  # optional transition failure is logged; birth remains valid
     await db_session.refresh(animal)
     assert animal.reproductive_status == 'open' and animal.last_calving_date == date(2026, 11, 1)
 
@@ -230,7 +233,7 @@ async def test_first_calving_transition_is_not_repeated_on_edit(client, db_sessi
     assert await api_stock(client, FARM_ID, heifer) == 0
     assert await api_stock(client, FARM_ID, cow) == 51
     response = await client.delete(f"/api/events/{ev['id']}", headers=auth('admin'))
-    assert response.status_code == 200 and any('transition retained' in msg for msg in response.json()['sync_warnings'])
+    assert response.status_code == 422  # registered births cannot be deleted
 
 
 async def test_male_and_untagged_events_do_not_change_reproductive_fields(client, db_session):

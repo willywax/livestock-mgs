@@ -8,7 +8,7 @@ const writers = ['admin', 'data_entry'];
 const item = (label, path, roles = all, aliases = []) => ({ label, path, roles, aliases });
 export const navigation = [
   { ...item('Dashboard', '/'), icon: House },
-  { label: 'Animals', icon: Tag, children: [item('Animal Register', '/animals'), item('Transition Queue', '/animals/transitions', writers), item('Tag Reconciliation', '/reconciliation')] },
+  { label: 'Animals', icon: Tag, children: [item('Animal Register', '/animals'), item('To tag', '/animals/to-tag'), item('Transition Queue', '/animals/transitions', writers), item('Tag Reconciliation', '/reconciliation')] },
   { label: 'Daily Logs', icon: CalendarBlank, children: [item('Log List', '/daily-logs'), item('Add Log', '/daily-logs/new', writers)] },
   { label: 'Breeding', icon: Horse, children: [item('Status Board', '/reproduction/status'), item('Cycles & Records', '/reproduction'), item('Repeat Breeders', '/repeat-breeders', all, ['/animals/repeat-breeders'])] },
   { label: 'Stock', icon: Scales, children: [item('Overview', '/stock'), item('Opening Balances', '/opening-balances', ['admin'])] },

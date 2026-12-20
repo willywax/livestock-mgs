@@ -364,7 +364,11 @@ async def _backfill_daily_event_links(db, apply=False):
 
 async def _sync_animals_from_event(db: AsyncSession, event: Event, daily_log: DailyLog,
                                    current_user: User) -> List[str]:
-    """Apply an event to the individual animal register. Never raises; returns warnings."""
+    """Births are strict and transactional; other register sync remains best-effort."""
+    if getattr(event, "event_type", None) == EventType.BIRTH:
+        from services.births import save_daily_birth
+        await save_daily_birth(db, event, daily_log, current_user.id)
+        return []
     warnings: List[str] = []
     event_id = None
     try:

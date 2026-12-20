@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.common import BREEDING_AGE_MONTHS, REPEAT_BREEDER_THRESHOLD, _ANY_ROLE
+from services.births import save_birth
 from services.reproduction import _apply_reproductive_status
 from services.transitions import _maybe_first_calving_transition
 
@@ -34,19 +35,28 @@ async def create_reproductive_event(
     current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.DATA_ENTRY)),
 ):
     # Serialize saves for one animal so concurrent services do not lose increments.
-    await _reproductive_animal(db, animal_id)
+    animal = await db.get(Animal, animal_id) if data.event_type == ReproductiveEventType.CALVING else await _reproductive_animal(db, animal_id)
+    if animal is None:
+        raise HTTPException(422 if data.event_type == ReproductiveEventType.CALVING else 404, "Dam animal not found.")
     if data.event_type == ReproductiveEventType.SERVICE and data.bull_animal_id is not None:
         if await db.get(Animal, data.bull_animal_id) is None:
             raise HTTPException(status_code=404, detail="Bull animal not found")
-    values = data.model_dump()
+    if data.event_type == ReproductiveEventType.CALVING:
+        cycle = await save_birth(db, dam_tag=data.dam_tag or animal.tag_number, species=animal.species,
+            location_id=data.birth_farm_id or animal.location_id, birth_date=data.event_date,
+            offspring=data.offspring, user_id=current_user.id)
+        if cycle.animal_id != animal_id:
+            raise HTTPException(422, 'Dam tag must identify the animal selected for this calving.')
+        data.offspring_count = len(cycle.offspring)
+        data.calving_outcome = 'live' if cycle.calf_animal_id else 'stillbirth'
+    values = data.model_dump(exclude={"dam_tag", "birth_farm_id", "offspring"})
     if data.pd_result is not None:
         values["pd_result"] = PDResult.REPEAT if data.pd_result == "recheck" else PDResult(data.pd_result)
     event = ReproductiveEvent(**values, animal_id=animal_id, recorded_by=current_user.id)
     db.add(event)
     await db.flush()
-    await _apply_reproductive_status(db, animal_id, event)
-    if event.event_type == ReproductiveEventType.CALVING:
-        await _maybe_first_calving_transition(db, animal_id, current_user.id)
+    if event.event_type != ReproductiveEventType.CALVING:
+        await _apply_reproductive_status(db, animal_id, event)
     await db.commit()
     await db.refresh(event)
     return ReproductiveEventResponse.model_validate(event)

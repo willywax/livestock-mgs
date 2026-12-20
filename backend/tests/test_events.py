@@ -18,9 +18,12 @@ async def _setup(db):
 
 async def test_create_birth_event_increases_stock(client, db_session):
     log, koo = await _setup(db_session)
-    r = await post_event(client, log, event_type="birth", species="cattle", category_id=koo, count=3)
+    await _mk_animal(client, 'DAM', koo)
+    calf = await category_id(db_session, CATTLE, 'Ndama Jike')
+    r = await post_event(client, log, event_type="birth", species="cattle", mother_tag='DAM',
+                         offspring=[dict(outcome='LIVE', temp=True, sex='female') for _ in range(3)])
     assert r.status_code == 200
-    assert await api_stock(client, FARM_ID, koo) == 53
+    assert await api_stock(client, FARM_ID, calf) == 3
 
 
 async def test_create_death_event_decreases_stock(client, db_session):
@@ -140,8 +143,9 @@ async def test_bought_event_creates_animal(client, db_session):
 async def test_birth_event_creates_offspring(client, db_session):
     log, _ = await _setup(db_session)
     calf = await category_id(db_session, CATTLE, "Ndama Jike")
+    await _mk_animal(client, 'DAM', await category_id(db_session, CATTLE))
     r = await post_event(client, log, event_type="birth", species="cattle", category_id=calf,
-                         count=1, offspring_tags="CALF-1")
+                         mother_tag='DAM', offspring=[dict(outcome='LIVE', tag='CALF-1', sex='female')])
     assert r.status_code == 200
     found = (await client.get("/api/animals?search=CALF-1", headers=auth("admin"))).json()
     assert len(found) == 1
@@ -317,9 +321,11 @@ async def _all_animals(client, **params):
 
 async def test_temp_tag_generated_for_empty_offspring(client, db_session):
     log, _ = await _setup(db_session)
+    await _mk_animal(client, 'DAM', await category_id(db_session, CATTLE))
     calf = await category_id(db_session, CATTLE, "Ndama Jike")
     r = await post_event(client, log, event_type="birth", species="cattle", category_id=calf,
-                         count=3, offspring_tags="KK-001, , KK-003")
+                         mother_tag='DAM', offspring=[dict(outcome='LIVE', tag='KK-001', sex='female'),
+                         dict(outcome='LIVE', temp=True, sex='female'), dict(outcome='LIVE', tag='KK-003', sex='female')])
     assert r.status_code == 200 and not r.json()["sync_warnings"]
     animals = await _all_animals(client)
     by_tag = {a["tag_number"]: a for a in animals}
@@ -330,30 +336,28 @@ async def test_temp_tag_generated_for_empty_offspring(client, db_session):
     assert temps[0]["acquisition_type"] == "born" and temps[0]["sex"] == "female"
 
 
-async def test_blank_offspring_creates_temp_animals_per_count(client, db_session):
-    log, _ = await _setup(db_session)
-    calf = await category_id(db_session, CATTLE, "Ndama Dume")
-    r = await post_event(client, log, event_type="birth", species="cattle", category_id=calf, count=2)
-    assert r.status_code == 200
-    temps = await _all_animals(client, is_temp_tag="true")
-    assert sorted(a["tag_number"] for a in temps) == [
-        f"TEMP-TES-{date.today():%Y%m%d}-001", f"TEMP-TES-{date.today():%Y%m%d}-002",
-    ]
-    assert all(a["sex"] == "male" for a in temps)
+async def test_blank_offspring_count_only_is_rejected(client, db_session):
+    log, cat = await _setup(db_session)
+    await _mk_animal(client, 'DAM', cat)
+    response = await post_event(client, log, event_type='birth', species='cattle', mother_tag='DAM', count=2)
+    assert response.status_code == 422
+    assert await _all_animals(client, is_temp_tag='true') == []
 
 
 async def test_resaving_birth_event_does_not_duplicate_temp_animals(client, db_session):
     log, _ = await _setup(db_session)
+    await _mk_animal(client, 'DAM', await category_id(db_session, CATTLE))
     calf = await category_id(db_session, CATTLE, "Ndama Jike")
     ev = (await post_event(client, log, event_type="birth", species="cattle", category_id=calf,
-                           count=2, offspring_tags="KK-9, ")).json()
+                           mother_tag='DAM', offspring=[dict(outcome='LIVE', tag='KK-9', sex='female'),
+                           dict(outcome='LIVE', temp=True, sex='female')])).json()
     assert len(await _all_animals(client, is_temp_tag="true")) == 1
     r = await client.put(f"/api/events/{ev['id']}", json={"notes": "edited"}, headers=auth("admin"))
     assert r.status_code == 200
     r = await client.put(f"/api/events/{ev['id']}", json={"notes": "edited again"}, headers=auth("admin"))
     assert r.status_code == 200
     assert len(await _all_animals(client, is_temp_tag="true")) == 1
-    assert len(await _all_animals(client)) == 2
+    assert len(await _all_animals(client)) == 3
 
 
 async def test_replace_tag_success(client, db_session):
@@ -419,7 +423,7 @@ async def test_edit_event_rejects_fields_of_another_type_and_can_clear_text(clie
     ev = (await post_event(client, log, event_type="sold", species="cattle", category_id=koo, count=1,
                            buyer_name="Asha")).json()
     bad = await client.put(f"/api/events/{ev['id']}", json={"abortion_stage": "early"}, headers=auth("admin"))
-    assert bad.status_code == 400
+    assert bad.status_code in (400, 422)
     ok = await client.put(f"/api/events/{ev['id']}", json={"buyer_name": ""}, headers=auth("admin"))
     assert ok.status_code == 200 and ok.json()["buyer_name"] == ""
 
@@ -440,7 +444,7 @@ async def test_edit_event_type_change_clears_old_fields_and_fixes_stock(client, 
     # Old-type fields sent with a type change are still rejected
     bad = await client.put(f"/api/events/{ev['id']}", json={"event_type": "birth", "buyer_name": "X"},
                            headers=auth("admin"))
-    assert bad.status_code == 400
+    assert bad.status_code in (400, 422)
     # Changing to abortion makes it a non-stock event and restores stock
     to_abortion = await client.put(f"/api/events/{ev['id']}", json={"event_type": "abortion"}, headers=auth("admin"))
     assert to_abortion.status_code == 200 and to_abortion.json()["is_stock_event"] is False

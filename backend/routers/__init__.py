@@ -10,7 +10,7 @@ from routers import (
     bull_assignments, daily_logs, dashboard, farm_health, imports, locations, mortality,
     opening_balances, pd_import, reconciliation, reference_data, reports, reproduction_analytics,
     reproductive_cycles, reproductive_events, sales, status_board, stock_levels, system,
-    transitions, vaccine_types,
+    transitions, vaccine_types, births,
 )
 
 ROUTERS = [
@@ -25,6 +25,7 @@ ROUTERS = [
     dashboard.router,
     reports.router,
     transitions.router,  # before animals: static /animals/transition-queue vs /animals/{animal_id}
+    births.router,
     animals.router,
     farm_health.router,
     vaccine_types.router,

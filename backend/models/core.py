@@ -139,6 +139,7 @@ class Event(Base):
     
     # Birth-specific fields
     mother_tag = Column(String(100), nullable=True)
+    offspring = Column(JSON, nullable=True)
     offspring_tags = Column(Text, nullable=True)  # Comma-separated
     
     # Sale-specific fields

@@ -7,7 +7,7 @@ from conftest import FARM_ID, auth, category_id, make_daily_log, make_location, 
 from models import (
     AbortionStage, Animal, AnimalAcquisitionType, AnimalIdentifier, AnimalIdentifierType, AnimalSex,
     AnimalStatus, CalvingOutcome, ReproductiveCycle, ReproductiveCycleStatus as CS, ReproductiveEvent,
-    ReproductiveEventType, SpeciesType,
+    ReproductiveEventType, SpeciesType, Event, EventType,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -131,7 +131,7 @@ async def test_calving_report_includes_daily_log_birth(client, db_session):
     cat = await category_id(db_session, CATTLE)
     log = await make_daily_log(db_session, FARM_ID, date(2026, 11, 1))
     r = await post_event(client, log, event_type="birth", species="cattle", count=1, category_id=cat,
-                         mother_tag="MUM", offspring_tags="KID-1")
+                         mother_tag="MUM", offspring=[dict(outcome="LIVE", tag="KID-1", sex="female")])
     assert r.status_code == 200 and not r.json()["sync_warnings"], r.text
 
     body = (await get(client, "/api/reports/calving")).json()
@@ -140,8 +140,7 @@ async def test_calving_report_includes_daily_log_birth(client, db_session):
     assert (row["dam_tag"], row["calf_tag"], row["calved_date"]) == ("MUM", "KID-1", "2026-11-01")
     assert row["calving_outcome"] == "LIVE_CALF"
     # The same calving also entered as a cycle on the same date is not double counted.
-    await cycle(db_session, dam, 1, actual_calving_date=date(2026, 11, 1),
-                calving_outcome=CalvingOutcome.LIVE_CALF, status=CS.CALVED)
+    # The daily-log save already created the single cycle and calf link.
     body = (await get(client, "/api/reports/calving")).json()
     assert body["summary"]["total"] == 1
     assert body["rows"][0]["calf_tag"] == "KID-1"  # the cycle had no calf: the event's calf fills it
@@ -151,9 +150,10 @@ async def test_calving_report_includes_standalone_and_unlinked_births(client, db
     """Reproduction-page CALVING events, and daily-log births saved before the dam was registered."""
     cat = await category_id(db_session, CATTLE)
     log = await make_daily_log(db_session, FARM_ID, date(2026, 10, 5))
-    r = await post_event(client, log, event_type="birth", species="cattle", count=1, category_id=cat,
-                         mother_tag="Late-Cow", offspring_tags="LC-CALF")
-    assert r.status_code == 200, r.text  # dam not registered yet: no 'mother' link
+    # Legacy count-only data is still reportable, but new writes require a registered dam.
+    db_session.add(Event(daily_log_id=log, event_type=EventType.BIRTH, species=CATTLE,
+                         count=1, category_id=cat, mother_tag='Late-Cow', offspring_tags='LC-CALF'))
+    await animal(db_session, 'LC-CALF', mother_tag='LATE-COW', birth_date=date(2026, 10, 5))
     late = await animal(db_session, "LATE-COW")
     cow = await animal(db_session, "SOLO")
     db_session.add_all([
@@ -238,7 +238,7 @@ async def test_reproductive_status_calved_from_daily_log_birth(client, db_sessio
     cat = await category_id(db_session, CATTLE)
     log = await make_daily_log(db_session, FARM_ID, date(2026, 11, 1))
     r = await post_event(client, log, event_type="birth", species="cattle", count=1, category_id=cat,
-                         mother_tag="MUM", offspring_tags="KID-1")
+                         mother_tag="MUM", offspring=[dict(outcome="LIVE", tag="KID-1", sex="female")])
     assert r.status_code == 200 and not r.json()["sync_warnings"], r.text
     rows = (await get(client, "/api/reports/reproductive-status?status=CALVED")).json()["rows"]
     assert [(r["tag_number"], r["last_calving_date"]) for r in rows] == [("MUM", "2026-11-01")]

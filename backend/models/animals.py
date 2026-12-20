@@ -20,6 +20,9 @@ class Animal(Base):
     location_id = Column(Integer, ForeignKey("locations.id"), nullable=False)
     sex = Column(SQLEnum(AnimalSex), nullable=False)
     birth_date = Column(Date, nullable=True)
+    dam_id = Column(Integer, ForeignKey("animals.id"), nullable=True, index=True)
+    birth_farm_id = Column(Integer, ForeignKey("locations.id"), nullable=True)
+    birth_cycle_id = Column(Integer, ForeignKey("reproductive_cycles.id"), nullable=True, index=True)
     mother_tag = Column(String(100), nullable=True)
     father_tag = Column(String(100), nullable=True)
     acquisition_type = Column(SQLEnum(AnimalAcquisitionType), nullable=False)
@@ -40,7 +43,7 @@ class Animal(Base):
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     category = relationship("Category")
-    location = relationship("Location")
+    location = relationship("Location", foreign_keys=[location_id])
     creator = relationship("User", foreign_keys=[created_by])
 
     __table_args__ = (

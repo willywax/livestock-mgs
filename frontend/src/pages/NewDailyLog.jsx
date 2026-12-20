@@ -24,6 +24,7 @@ function NewDailyLog() {
   const [diseases, setDiseases] = useState([]);
   const [deathCauses, setDeathCauses] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const [locationId, setLocationId] = useState(preselectedLocation || '');
@@ -119,7 +120,7 @@ function NewDailyLog() {
 
       navigate('/daily-logs');
     } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to create daily log');
+      setSaveError(error.response?.data?.detail || 'Failed to create daily log');
     } finally {
       setSaving(false);
     }
@@ -150,6 +151,7 @@ function NewDailyLog() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+            {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label>Location</Label>
@@ -230,6 +232,7 @@ function NewDailyLog() {
         
         {hasEvents && (
           <CardContent className="space-y-4">
+            {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
             {events.map(function(event, index) {
               return (
                 <EventFormItem

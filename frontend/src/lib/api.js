@@ -265,3 +265,6 @@ export const getReproductionAnalyticsForSpecies = (locationId, period, species) 
   api.get('/analytics/reproduction', {
     params: { location_id: locationId, species, date_from: period.date_from, date_to: period.date_to },
   });
+
+export const createBirth = (data) => api.post('/births', data);
+export const getToTag = () => api.get('/animals/to-tag');

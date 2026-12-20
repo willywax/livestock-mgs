@@ -8,7 +8,7 @@ from routers import animal_photos, reproductive_cycles
 from conftest import FARM_ID, auth, category_id, make_daily_log, make_location, make_stock, post_event
 from models import (
     Animal, AnimalAcquisitionType, AnimalPhoto, AnimalSex, AnimalStatus, CategoryScope,
-    FarmHealthEvent, HealthEventType, SpeciesType,
+    FarmHealthEvent, HealthEventType, SpeciesType, Event, EventType,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -41,6 +41,8 @@ async def put(client, url, role="admin", **body):
 
 
 async def cycle(client, animal_id, **body):
+    if body.get('actual_calving_date') and body.get('calving_outcome') != 'abortion':
+        body.setdefault('offspring', [dict(outcome='LIVE', temp=True, sex='female')])
     r = await post(client, "/api/reproductive-cycles", animal_id=animal_id, **body)
     assert r.status_code == 200, r.text
     return r.json()
@@ -142,7 +144,7 @@ async def test_cycle_intervals_recompute_on_edit_and_delete(client, db_session):
     assert got["days_to_service"] == (date(2024, 1, 1) - date(2023, 9, 1)).days
     await client.delete(f"/api/reproductive-cycles/{c1['id']}", headers=auth("admin"))
     got = (await client.get(f"/api/reproductive-cycles/{c2['id']}", headers=auth("viewer"))).json()
-    assert got["calving_interval_days"] is None and got["cycle_number"] == 2
+    assert got["calving_interval_days"] == (date(2024, 10, 5) - date(2023, 9, 1)).days and got["cycle_number"] == 2
 
 
 async def test_lifetime_calvings_tracks_cycle_saves(client, db_session):
@@ -154,12 +156,12 @@ async def test_lifetime_calvings_tracks_cycle_saves(client, db_session):
     ab = await cycle(client, cow, service_date="2024-01-01", actual_calving_date="2024-10-01", calving_outcome="abortion")
     await db_session.commit()
     assert await count() == 1  # abortions are not calvings
-    await put(client, f"/api/reproductive-cycles/{ab['id']}", calving_outcome="stillbirth")
+    await put(client, f"/api/reproductive-cycles/{ab['id']}", calving_outcome="stillbirth", offspring=[dict(outcome="STILLBIRTH", sex="female")])
     await db_session.commit()
     assert await count() == 2
     await client.delete(f"/api/reproductive-cycles/{c1['id']}", headers=auth("admin"))
     await db_session.commit()
-    assert await count() == 1
+    assert await count() == 2  # deleting a registered birth is rejected
 
 
 async def test_lifetime_calvings_failure_never_raises(client, db_session, monkeypatch):
@@ -377,8 +379,9 @@ async def test_reproduction_analytics_uses_daily_log_births_and_animal_status(cl
     out_of_range = await make_daily_log(db_session, FARM_ID, date(2024, 12, 31))
     calf = await category_id(db_session, CATTLE, "Ndama Jike")  # births add calves, not Koo
     for log_id, count in ((log, 2), (out_of_range, 5)):
-        r = await post_event(client, log_id, event_type="birth", species="cattle", category_id=calf, count=count)
-        assert r.status_code == 200, r.text
+        # Legacy count-only rows remain reportable, but cannot be entered through the API.
+        db_session.add(Event(daily_log_id=log_id, event_type=EventType.BIRTH, species=CATTLE, category_id=calf, count=count))
+        await db_session.commit()
     r = await post_event(client, log, event_type="pd_test", species="cattle", category_id=koo, count=3, pd_result="pregnant")
     assert r.status_code == 200, r.text
     r = await post_event(client, log, event_type="pd_test", species="cattle", category_id=koo, count=1, pd_result="open")
@@ -401,9 +404,9 @@ async def test_reproduction_analytics_does_not_double_count_cycle_and_log_calvin
     cow = await make_animal(db_session, "DUP", cat=koo)
     log = await make_daily_log(db_session, FARM_ID, date(2025, 3, 10))
     calf = await category_id(db_session, CATTLE, "Ndama Jike")
-    r = await post_event(client, log, event_type="birth", species="cattle", category_id=calf, count=1, mother_tag="DUP")
+    r = await post_event(client, log, event_type="birth", species="cattle", category_id=calf, count=1, mother_tag="DUP", offspring=[dict(outcome="LIVE", temp=True, sex="female")])
     assert r.status_code == 200, r.text
-    await cycle(client, cow, actual_calving_date="2025-03-10", calving_outcome="live_calf", status="calved")
+    # Daily-log births now create their reproductive cycle in the same transaction.
     m = (await client.get("/api/analytics/reproduction?year=2025", headers=auth("viewer"))).json()
     assert m["live_calvings"] == 1                                   # same calving recorded twice
     await cycle(client, cow, actual_calving_date="2025-09-01", calving_outcome="live_calf", status="calved")

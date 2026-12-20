@@ -34,6 +34,9 @@ class BullAssignmentResponse(BaseModel):
     location_name: Optional[str] = None
 
 class ReproductiveCycleCreate(BaseModel):
+    dam_tag: Optional[str] = None
+    birth_farm_id: Optional[int] = None
+    offspring: Optional[List[dict]] = None
     animal_id: int
     bull_assignment_id: Optional[int] = None
     service_date: Optional[date] = None
@@ -53,6 +56,9 @@ class ReproductiveCycleCreate(BaseModel):
     notes: Optional[str] = None
 
 class ReproductiveCycleUpdate(BaseModel):
+    dam_tag: Optional[str] = None
+    birth_farm_id: Optional[int] = None
+    offspring: Optional[List[dict]] = None
     # Fields present in the request (even if null) are applied; absent fields are untouched.
     bull_assignment_id: Optional[int] = None
     service_date: Optional[date] = None
@@ -72,6 +78,8 @@ class ReproductiveCycleUpdate(BaseModel):
     notes: Optional[str] = None
 
 class ReproductiveCycleResponse(BaseModel):
+    offspring: Optional[List[dict]] = None
+    birth_farm_id: Optional[int] = None
     model_config = ConfigDict(from_attributes=True)
     id: int
     animal_id: int
@@ -171,6 +179,9 @@ class ReproductionAnalyticsResponse(ReproductionMetrics):
 
 
 class ReproductiveEventCreate(BaseModel):
+    dam_tag: Optional[str] = None
+    birth_farm_id: Optional[int] = None
+    offspring: Optional[List[dict]] = None
     event_type: ReproductiveEventType
     event_date: date
     pd_result: Optional[Literal["pregnant", "open", "recheck"]] = None

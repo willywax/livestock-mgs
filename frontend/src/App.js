@@ -1,3 +1,4 @@
+import ToTag from "./pages/ToTag";
 import React from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
@@ -134,6 +135,7 @@ function AppRoutes() {
         }
       />
 
+      <Route path="/animals/to-tag" element={<ProtectedRoute><ToTag /></ProtectedRoute>} />
       <Route
         path="/animals/:id"
         element={

@@ -1,3 +1,4 @@
+import BirthOffspringRows, { blankOffspring, offspringError } from './BirthOffspringRows';
 import AnimalTags from './AnimalTags';
 import useTagSearch from '../lib/useTagSearch';
 import React, { useState, useEffect, useMemo } from 'react';
@@ -6,7 +7,7 @@ import { toast } from 'sonner';
 import { CalendarBlank, Check, CaretUpDown, Info } from '@phosphor-icons/react';
 import {
   getAnimals, getAnimal, getBullAssignments, getReproductiveCycle, getReproductiveCycles,
-  createReproductiveCycle, updateReproductiveCycle, createBCSRecord,
+  createReproductiveCycle, updateReproductiveCycle, createBCSRecord, createBirth,
 } from '../lib/api';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -185,7 +186,7 @@ export function AnimalSelect({ animals, value, onChange, label, disabled, sex = 
                     onSelect={() => { setPickedAnimal(a); onChange(a); setOpen(false); }}
                   >
                     <Check className={cn('mr-2 h-4 w-4', value === a.id ? 'opacity-100' : 'opacity-0')} />
-                    <AnimalTags animal={a} />
+                    <AnimalTags animal={a} /><span className="ml-2 text-xs text-muted-foreground">{a.location_name}</span>
                     <span className="ml-auto pl-2 text-xs text-muted-foreground capitalize">{a.species}</span>
                   </CommandItem>
                 ))}
@@ -565,166 +566,40 @@ export function RecordPDDialog({ open, onClose, onSuccess, cycleId, animalId }) 
 export function RecordCalvingDialog({ open, onClose, onSuccess, cycleId, animalId }) {
   const [picked, setPicked] = useState(null);
   const { pickable, fixed } = useDialogAnimals(open, { animalId: cycleId ? null : animalId });
-  const target = useTargetCycle(open, {
-    cycleId, animalId, pickedId: picked?.id, status: 'pregnant', fallbackStatus: 'served',
-  });
+  const target = useTargetCycle(open, { cycleId, animalId, pickedId: picked?.id, status: 'pregnant', fallbackStatus: 'served' });
   const animal = target.cycleAnimal || fixed || picked;
   const terms = getTerms(animal?.species);
-
   const [date, setDate] = useState(new Date());
-  const [outcome, setOutcome] = useState('');
-  const [sex, setSex] = useState('');
-  const [tag, setTag] = useState('');
-  const [stage, setStage] = useState('');
-  const [bcs, setBcs] = useState('');
-  const [notes, setNotes] = useState('');
+  const [rows, setRows] = useState([blankOffspring()]);
+  const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-
   useEffect(() => {
-    if (!open) return;
-    setPicked(null); setDate(new Date()); setOutcome(''); setSex(''); setTag('');
-    setStage(''); setBcs(''); setNotes('');
+    if (open) { setPicked(null); setDate(new Date()); setRows([blankOffspring()]); setError(''); }
   }, [open]);
-
-  const isLive = outcome === 'live_calf' || outcome === 'assisted_live';
-  const isAbortion = outcome === 'abortion';
-  const multiBirth = animal && animal.species !== 'cattle';
-  const { animals: calfMatches, loading: calfSearchLoading } = useTagSearch(tag, {
-    species: animal?.species, ...(sex ? { sex } : {}),
-  }, Boolean(open && isLive && animal && tag.trim()));
-  const canSubmit = !!target.cycle && !!date && !!outcome && (!isLive || !!sex);
-
   const submit = async () => {
-    const serviceDate = parseDate(target.cycle.service_date);
-    if (serviceDate && date < serviceDate) {
-      toast.error(`${terms.event} date is before the service date`);
-      return;
-    }
-    setSubmitting(true);
+    const problem = !animal ? 'Select the dam.' : offspringError(rows);
+    if (problem) { setError(problem); return; }
+    setSubmitting(true); setError('');
     try {
-      const body = {
-        actual_calving_date: toISODate(date),
-        calving_outcome: outcome,
-        status: isAbortion ? 'aborted' : 'calved',
-      };
-      if (bcs) body.bcs_at_calving = Number(bcs);
-      if (isAbortion && stage) body.abortion_stage = stage;
-      let noteText = notes;
-      if (isLive) {
-        body.calf_sex = sex;
-        const wanted = tag.trim().toLowerCase();
-        if (wanted) {
-          const { data: matches } = await getAnimals({ search: wanted, species: animal.species, sex });
-          if (matches.length > 1) {
-            toast.error('This tag matches multiple animals. Use a unique tag.');
-            return;
-          }
-          const match = matches[0];
-          if (match) body.calf_animal_id = match.id;
-          else noteText = `${noteText ? `${noteText.trim()}\n` : ''}${terms.offspring} tag: ${tag.trim()}`;
-        }
-      }
-      const note = appendNote(target.cycle.notes, terms.event, noteText);
-      if (note !== undefined) body.notes = note;
-      const res = await updateReproductiveCycle(target.cycle.id, body);
+      const response = target.cycle ? await updateReproductiveCycle(target.cycle.id, {
+        actual_calving_date: toISODate(date), dam_tag: animal.tag_number,
+        birth_farm_id: animal.location_id, offspring: rows,
+      }) : await createBirth({ dam_tag: animal.tag_number, species: animal.species,
+        location_id: animal.location_id, birth_date: toISODate(date), offspring: rows });
       toast.success(`${terms.event} recorded`);
-      const days = res.data.calving_interval_days;
-      if (days !== null && days !== undefined) {
-        const message = `${terms.event} interval: ${days} days`;
-        const tone = intervalTone(days, animal.species);
-        if (tone === 'green') toast.success(message);
-        else if (tone === 'amber') toast.warning(message);
-        else toast.error(message);
-      }
-      onSuccess?.(res.data);
-      onClose();
-    } catch (err) {
-      toast.error(errMsg(err, `Failed to record ${terms.event.toLowerCase()}`));
-    } finally {
-      setSubmitting(false);
-    }
+      onSuccess?.(response.data); onClose();
+    } catch (err) { setError(errMsg(err, 'Failed to record birth')); }
+    finally { setSubmitting(false); }
   };
-
-  const showPicker = !cycleId && !animalId;
-  return (
-    <DialogShell
-      open={open} onClose={onClose} title={`Record ${terms.event.toLowerCase()}`} testId="calving-dialog"
-      onSubmit={submit} submitting={submitting} submitLabel={`Save ${terms.event.toLowerCase()}`} canSubmit={canSubmit}
-    >
-      {showPicker ? (
-        <AnimalSelect animals={pickable} value={picked?.id} onChange={setPicked} label={terms.female} />
-      ) : (
-        <div className="space-y-2">
-          <Label>{terms.female}</Label>
-          <Input readOnly value={animal ? `${animal.tag_number}${animal.name ? ` · ${animal.name}` : ''}` : '…'} />
-        </div>
-      )}
-      {target.hint && <Helper>{target.hint}</Helper>}
-      <div className="space-y-2">
-        <Label>{terms.event} date</Label>
-        <DateField value={date} onChange={setDate} testId="calving-date" />
-      </div>
-      <div className="space-y-2">
-        <Label>Outcome</Label>
-        <Select value={outcome || undefined} onValueChange={setOutcome}>
-          <SelectTrigger data-testid="calving-outcome"><SelectValue placeholder="Select outcome" /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="live_calf">Live {terms.offspring.toLowerCase()}</SelectItem>
-            <SelectItem value="stillbirth">Stillbirth</SelectItem>
-            <SelectItem value="abortion">Abortion</SelectItem>
-            <SelectItem value="assisted_live">Assisted — live</SelectItem>
-            <SelectItem value="assisted_dead">Assisted — dead</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-      {isLive && (
-        <>
-          <div className="space-y-2">
-            <Label>{terms.offspring} sex</Label>
-            <RadioGroup value={sex} onValueChange={setSex} className="flex gap-6">
-              <label className="flex items-center gap-2 text-sm"><RadioGroupItem value="male" />Male</label>
-              <label className="flex items-center gap-2 text-sm"><RadioGroupItem value="female" />Female</label>
-            </RadioGroup>
-          </div>
-          <div className="space-y-2">
-            <Label>{terms.offspring} tag (optional)</Label>
-            <Input value={tag} onChange={(e) => setTag(e.target.value)} data-testid="calving-tag" />
-            {tag.trim() && <div className="space-y-1">
-              {calfSearchLoading ? <p className="text-xs text-muted-foreground">Searching tags...</p> :
-                calfMatches.map((calf) => <button key={calf.id} type="button"
-                  className="block w-full rounded border px-2 py-1 text-left text-sm"
-                  onClick={() => setTag(calf.tag_number)}><AnimalTags animal={calf} /></button>)}
-              {!calfSearchLoading && calfMatches.length === 0 &&
-                <p className="text-xs text-muted-foreground">No registered animal matches this tag.</p>}
-            </div>}
-          </div>
-          {multiBirth && (
-            <Helper>
-              Sheep and goats often have multiple offspring — record additional lambs/kids in the cycle notes below
-            </Helper>
-          )}
-        </>
-      )}
-      {isAbortion && (
-        <div className="space-y-2">
-          <Label>Stage</Label>
-          <Select value={stage || undefined} onValueChange={setStage}>
-            <SelectTrigger data-testid="calving-stage"><SelectValue placeholder="Select stage" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="early">Early</SelectItem>
-              <SelectItem value="mid">Mid</SelectItem>
-              <SelectItem value="late">Late</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      )}
-      <BCSSelect value={bcs} onChange={setBcs} label={`BCS at ${terms.event.toLowerCase()}`} testId="calving-bcs" />
-      <div className="space-y-2">
-        <Label>Notes (optional)</Label>
-        <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
-      </div>
-    </DialogShell>
-  );
+  return <DialogShell open={open} onClose={onClose} title={`Record ${terms.event.toLowerCase()}`}
+    testId="calving-dialog" onSubmit={submit} submitting={submitting} canSubmit={!!animal && !!date}
+    submitLabel="Save birth">
+    {!cycleId && !animalId ? <AnimalSelect animals={pickable} value={picked?.id} onChange={setPicked} label="Dam tag" /> :
+      <div><Label>Dam</Label><p>{animal?.tag_number} · {animal?.location_name}</p></div>}
+    <Label>Birth date</Label><DateField value={date} onChange={setDate} testId="calving-date" />
+    <BirthOffspringRows rows={rows} onChange={setRows} />
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </DialogShell>;
 }
 
 // ---------------------------------------------------------------------------

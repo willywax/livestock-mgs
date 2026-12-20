@@ -48,11 +48,11 @@ async def test_service_pd_and_calving(client, db_session):
     assert state["last_pd_date"] == "2026-01-01"
     listed = await client.get("/api/animals", headers=auth("viewer"))
     assert next(row for row in listed.json() if row["id"] == cow)["reproductive_status"] == "pregnant"
-    await event(client, cow, "calving", event_date="2026-06-01", calving_outcome="live", offspring_count=1)
+    await event(client, cow, "calving", event_date="2026-06-01", offspring=[dict(outcome="LIVE", temp=True, sex="female")])
     state = await summary(client, cow)
     assert (state["status"], state["months_pregnant"], state["last_calving_date"]) == ("open", None, "2026-06-01")
     assert state["services_without_conception"] == 0
-    assert (await db_session.scalar(select(func.count()).select_from(ReproductiveCycle))) == 0
+    assert (await db_session.scalar(select(func.count()).select_from(ReproductiveCycle))) == 1
 
 
 async def test_open_recheck_abortion_and_history(client, db_session):
@@ -121,7 +121,7 @@ async def test_permissions_missing_references_and_validation(client, db_session)
 async def test_cycle_calving_synchronizes_and_unrelated_edits_do_not_reset(client, db_session):
     cow = await animal(db_session, reproductive_status="pregnant", months_pregnant=8, services_without_conception=3)
     response = await client.post("/api/reproductive-cycles", headers=auth("admin"),
-                                 json={"animal_id": cow, "actual_calving_date": "2026-01-01"})
+                                 json={"animal_id": cow, "actual_calving_date": "2026-01-01", "offspring": [dict(outcome="LIVE", temp=True, sex="female")]})
     assert response.status_code == 200, response.text
     state = await summary(client, cow)
     assert state["last_calving_date"] == "2026-01-01" and state["services_without_conception"] == 0

@@ -159,7 +159,7 @@ function AnimalTagPicker({
                         data-testid={`animal-option-${a.id}`}
                       >
                         <Check className={cn('mr-2 h-4 w-4', isSelected ? 'opacity-100' : 'opacity-0')} />
-                        <AnimalTags animal={a} />
+                        <AnimalTags animal={a} /><span className="ml-2 text-xs text-muted-foreground">{a.location_name}</span>
                         {a.is_temp_tag && (
                           <Badge
                             className="ml-2 rounded-full border-transparent bg-amber-100 px-1.5 py-0 text-[10px] font-semibold text-amber-800 shadow-none hover:bg-amber-100"

@@ -33,6 +33,7 @@ class EventCreate(BaseModel):
     # Birth-specific
     mother_tag: Optional[str] = None
     offspring_tags: Optional[str] = None
+    offspring: Optional[List[dict]] = None
     # Sale-specific
     buyer_name: Optional[str] = None
     buyer_phone: Optional[str] = None
@@ -73,6 +74,7 @@ class EventUpdate(BaseModel):
     abortion_stage: Optional[AbortionStage] = None
     mother_tag: Optional[str] = None
     offspring_tags: Optional[str] = None
+    offspring: Optional[List[dict]] = None
     buyer_name: Optional[str] = None
     buyer_phone: Optional[str] = None
     buyer_address: Optional[str] = None
@@ -113,6 +115,7 @@ class EventResponse(BaseModel):
     abortion_stage: Optional[AbortionStage] = None
     mother_tag: Optional[str] = None
     offspring_tags: Optional[str] = None
+    offspring: Optional[List[dict]] = None
     buyer_name: Optional[str] = None
     buyer_phone: Optional[str] = None
     buyer_address: Optional[str] = None

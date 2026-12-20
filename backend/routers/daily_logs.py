@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
 from services.animal_sync import _event_snapshot, _replay_daily_reproduction, _restore_after_rollback, _reverse_animal_sync, _sync_animals_from_event
+from services.births import save_daily_birth, invalid
 from services.mortality import _validate_death_cause
 from services.stock import apply_event_to_stock, check_stock_availability, reverse_event_stock
 
@@ -187,7 +188,7 @@ async def get_daily_log(
             attending_vet=e.attending_vet,
             abortion_stage=e.abortion_stage,
             mother_tag=e.mother_tag,
-            offspring_tags=e.offspring_tags,
+            offspring_tags=e.offspring_tags, offspring=e.offspring,
             buyer_name=e.buyer_name,
             buyer_phone=e.buyer_phone,
             buyer_address=e.buyer_address,
@@ -275,6 +276,7 @@ async def create_daily_log(
             abortion_stage=event_data.abortion_stage,
             mother_tag=event_data.mother_tag,
             offspring_tags=event_data.offspring_tags,
+            offspring=event_data.offspring,
             buyer_name=event_data.buyer_name,
             buyer_phone=event_data.buyer_phone,
             buyer_address=event_data.buyer_address,
@@ -284,6 +286,8 @@ async def create_daily_log(
         db.add(event)
         await db.flush()  # populate event.id
 
+        if event.event_type == EventType.BIRTH:
+            await save_daily_birth(db, event, daily_log, current_user.id, event_data)
         created_events.append(event)
 
         # Update stock levels
@@ -295,7 +299,8 @@ async def create_daily_log(
     # Sync animal register per event, in order (best-effort: never rolls back the stock commit)
     sync_warnings_by_event = {}
     for event in created_events:
-        sync_warnings_by_event[event.id] = await _sync_animals_from_event(db, event, daily_log, current_user)
+        await db.refresh(event)
+        sync_warnings_by_event[event.id] = [] if event.event_type == EventType.BIRTH else await _sync_animals_from_event(db, event, daily_log, current_user)
     # A register rollback expires every loaded object, so reload what the response reads
     for event in created_events:
         await db.refresh(event)
@@ -325,7 +330,7 @@ async def create_daily_log(
             attending_vet=event.attending_vet,
             abortion_stage=event.abortion_stage,
             mother_tag=event.mother_tag,
-            offspring_tags=event.offspring_tags,
+            offspring_tags=event.offspring_tags, offspring=event.offspring,
             buyer_name=event.buyer_name,
             buyer_phone=event.buyer_phone,
             buyer_address=event.buyer_address,
@@ -395,6 +400,7 @@ async def add_event_to_daily_log(
         abortion_stage=event_data.abortion_stage,
         mother_tag=event_data.mother_tag,
         offspring_tags=event_data.offspring_tags,
+        offspring=event_data.offspring,
         buyer_name=event_data.buyer_name,
         buyer_phone=event_data.buyer_phone,
         buyer_address=event_data.buyer_address,
@@ -403,6 +409,9 @@ async def add_event_to_daily_log(
     )
     db.add(event)
     await db.flush()  # populate event.id
+
+    if event.event_type == EventType.BIRTH:
+        await save_daily_birth(db, event, log, current_user.id, event_data)
 
     # Update stock levels
     if event_data.is_stock_event:
@@ -414,7 +423,7 @@ async def add_event_to_daily_log(
     await db.commit()
 
     # Sync animal register (best-effort: never rolls back the stock commit)
-    sync_warnings = await _sync_animals_from_event(db, event, log, current_user)
+    sync_warnings = [] if event.event_type == EventType.BIRTH else await _sync_animals_from_event(db, event, log, current_user)
     await db.refresh(event)
 
     return EventResponse(
@@ -440,7 +449,7 @@ async def add_event_to_daily_log(
         attending_vet=event.attending_vet,
         abortion_stage=event.abortion_stage,
         mother_tag=event.mother_tag,
-        offspring_tags=event.offspring_tags,
+        offspring_tags=event.offspring_tags, offspring=event.offspring,
         buyer_name=event.buyer_name,
         buyer_phone=event.buyer_phone,
         buyer_address=event.buyer_address,
@@ -486,6 +495,9 @@ async def update_daily_log(
     # If changing location or date, check for conflicts
     new_location_id = data.location_id if data.location_id is not None else log.location_id
     new_log_date = data.log_date if data.log_date is not None else log.log_date
+    if (new_location_id != log.location_id or new_log_date != log.log_date) and any(e.offspring for e in log.events):
+        invalid('A log with registered births cannot change farm or date.')
+
 
     if data.location_id is not None or data.log_date is not None:
         conflict_result = await db.execute(
@@ -582,6 +594,21 @@ async def update_event(
     location_id = event.daily_log.location_id
 
     effective_type = data.event_type or event.event_type
+    if EventType.BIRTH in (effective_type, event.event_type):
+        if effective_type != event.event_type:
+            invalid('Create a separate birth event instead of changing an event to or from birth.')
+        old_data = EventCreate.model_validate({field: getattr(event, field, None) for field in EventCreate.model_fields})
+        updated = old_data.model_copy(update=data.model_dump(exclude_unset=True))
+        await save_daily_birth(db, event, event.daily_log, current_user.id, updated)
+        if old_data.is_stock_event:
+            await reverse_event_stock(db, location_id, old_data)
+        if updated.is_stock_event:
+            await apply_event_to_stock(db, location_id, updated)
+        event.notes = updated.notes
+        await db.commit()
+        await db.refresh(event)
+        return EventResponse.model_validate(event)
+
     effective_result = data.pd_result if 'pd_result' in data.model_fields_set else event.pd_result
     if effective_type == EventType.PD_TEST and effective_result is None:
         raise HTTPException(status_code=400, detail="A PD test requires result pregnant or open")
@@ -743,7 +770,7 @@ async def update_event(
         attending_vet=event.attending_vet,
         abortion_stage=event.abortion_stage,
         mother_tag=event.mother_tag,
-        offspring_tags=event.offspring_tags,
+        offspring_tags=event.offspring_tags, offspring=event.offspring,
         buyer_name=event.buyer_name,
         buyer_phone=event.buyer_phone,
         buyer_address=event.buyer_address,
@@ -772,6 +799,8 @@ async def delete_event(
         raise HTTPException(status_code=404, detail="Event not found")
     
     # Admin can delete even from locked logs
+    if event.offspring:
+        invalid('A birth with registered offspring cannot be deleted. Correct the animal records instead.')
     location_id = event.daily_log.location_id
     daily_log = event.daily_log
     

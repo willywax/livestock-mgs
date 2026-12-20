@@ -1,3 +1,5 @@
+import BirthOffspringRows, { blankOffspring, offspringError } from '../components/BirthOffspringRows';
+import { createBirth } from '../lib/api';
 import AnimalTags from '../components/AnimalTags';
 import AnimalTagPicker from '../components/AnimalTagPicker';
 import useTagSearch from '../lib/useTagSearch';
@@ -205,6 +207,8 @@ function Animals() {
   const [filterTempOnly, setFilterTempOnly] = useState(false);
   const tempFilterMounted = useRef(false);
   const [search, setSearch] = useState('');
+  const [birthOffspring, setBirthOffspring] = useState([blankOffspring()]);
+  const [birthError, setBirthError] = useState('');
 
   const [selectedAnimal, setSelectedAnimal] = useState(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -406,6 +410,7 @@ function Animals() {
       setEditingAnimal(null);
       setFormData(DEFAULT_FORM);
     }
+    setBirthOffspring([blankOffspring()]); setBirthError('');
     setAddDialogOpen(true);
   }
 
@@ -430,6 +435,13 @@ function Animals() {
       if (editingAnimal) {
         await updateAnimal(editingAnimal.id, payload);
         toast.success('Animal updated');
+      } else if (formData.acquisition_type === 'born') {
+        const problem = !formData.mother_tag ? 'Dam tag is required.' : offspringError(birthOffspring);
+        if (problem) { setBirthError(problem); return; }
+        await createBirth({ dam_tag: formData.mother_tag, species: formData.species,
+          location_id: Number(formData.location_id), birth_date: formData.birth_date || formData.acquisition_date,
+          offspring: birthOffspring });
+        toast.success('Birth recorded');
       } else {
         await createAnimal(payload);
         toast.success('Animal added');
@@ -437,7 +449,7 @@ function Animals() {
       setAddDialogOpen(false);
       loadData();
     } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to save animal');
+      setBirthError(error.response?.data?.detail || 'Failed to save animal');
     } finally {
       setSaving(false);
     }
@@ -860,7 +872,8 @@ function Animals() {
                   value={formData.tag_number}
                   onChange={function (e) { setField('tag_number', e.target.value); }}
                   placeholder="e.g., T-001"
-                  required
+                  required={formData.acquisition_type !== 'born'}
+                  disabled={!editingAnimal && formData.acquisition_type === 'born'}
                   data-testid="tag-number-input"
                 />
               </div>
@@ -993,10 +1006,10 @@ function Animals() {
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="mother_tag">Mother Tag (Optional)</Label>
+                <Label htmlFor="mother_tag">{formData.acquisition_type === 'born' ? 'Dam tag (required)' : 'Mother tag (optional)'}</Label>
                 <AnimalTagPicker
                   locationId={formData.location_id} species={formData.species} sex="female" maxSelect={1}
-                  status={null} value={formData.mother_tag}
+                  status={formData.acquisition_type === 'born' ? 'active' : null} value={formData.mother_tag}
                   onChange={(value) => setField('mother_tag', value)} placeholder="Search mother tag"
                 />
               </div>
@@ -1010,6 +1023,8 @@ function Animals() {
               </div>
             </div>
 
+            {!editingAnimal && formData.acquisition_type === 'born' && <BirthOffspringRows rows={birthOffspring} onChange={setBirthOffspring} />}
+            {birthError && <p role="alert" className="text-sm text-destructive">{birthError}</p>}
             <div className="space-y-2">
               <Label htmlFor="animal_notes">Notes (Optional)</Label>
               <Textarea
@@ -1029,11 +1044,11 @@ function Animals() {
                 type="submit"
                 disabled={
                   saving ||
-                  !formData.tag_number ||
+                  (formData.acquisition_type !== 'born' && !formData.tag_number) ||
                   !formData.species ||
-                  !formData.category_id ||
+                  (formData.acquisition_type !== 'born' && !formData.category_id) ||
                   !formData.location_id ||
-                  !formData.sex ||
+                  (formData.acquisition_type !== 'born' && !formData.sex) ||
                   !formData.acquisition_type ||
                   !formData.acquisition_date
                 }

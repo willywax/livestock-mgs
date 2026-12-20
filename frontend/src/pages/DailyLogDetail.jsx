@@ -30,6 +30,7 @@ const DailyLogDetail = () => {
   const navigate = useNavigate();
   const [log, setLog] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [saveError, setSaveError] = useState('');
   const [locking, setLocking] = useState(false);
   const [categories, setCategories] = useState({});
   const [locations, setLocations] = useState([]);
@@ -140,7 +141,7 @@ const DailyLogDetail = () => {
       setEditDialogOpen(false);
       loadLog();
     } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to update event');
+      setSaveError(error.response?.data?.detail || 'Failed to update event');
     } finally {
       setSaving(false);
     }
@@ -215,7 +216,7 @@ const DailyLogDetail = () => {
       setAddEventDialogOpen(false);
       loadLog();
     } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to add event');
+      setSaveError(error.response?.data?.detail || 'Failed to add event');
     } finally {
       setAddingEvent(false);
     }
@@ -641,6 +642,7 @@ const DailyLogDetail = () => {
           <DialogHeader>
             <DialogTitle className="font-heading">Add Event</DialogTitle>
           </DialogHeader>
+          {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
           <EventFormItem
             event={addEventForm}
             index={0}
@@ -746,6 +748,7 @@ const DailyLogDetail = () => {
           <DialogHeader>
             <DialogTitle className="font-heading">Edit Event</DialogTitle>
           </DialogHeader>
+          {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
           <EventFormItem
             mode="edit"
             event={editForm}

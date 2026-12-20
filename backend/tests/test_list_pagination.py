@@ -59,9 +59,11 @@ async def test_animals_export_ignores_paging_and_validation(client, db_session):
 async def test_daily_logs_bare_list_has_event_count(client, db_session):
     log = await make_daily_log(db_session, FARM_ID, date(2024, 5, 1))
     koo = await category_id(db_session, CATTLE)
-    for _ in range(2):
+    await _animals(db_session, 2)
+    for i in range(2):
         assert (await post_event(client, log, event_type="birth", species="cattle",
-                                 category_id=koo, count=1)).status_code == 200
+                                 category_id=koo, count=1, mother_tag=f"P-{i:03d}",
+                                 offspring=[dict(outcome='LIVE', temp=True, sex='female')])).status_code == 200
     empty = await make_daily_log(db_session, FARM_ID, date(2024, 5, 2))
     body = (await client.get("/api/daily-logs", headers=auth("viewer"))).json()
     assert isinstance(body, list)

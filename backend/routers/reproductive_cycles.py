@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.common import GESTATION_DAYS, _ANY_ROLE, _CYCLE_LOAD, _require_animal, _to_decimal
+from services.births import save_birth, invalid
 from services.reproduction import _sync_cycle_calving_status
 
 logger = logging.getLogger(__name__)
@@ -142,14 +143,16 @@ async def create_reproductive_cycle(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.DATA_ENTRY)),
 ):
+    if (data.offspring or data.calving_outcome) and not data.actual_calving_date:
+        invalid('Birth date is required.')
     await _require_animal(
-        db, data.animal_id, AnimalSex.FEMALE, "Reproductive cycles can only be recorded for female animals"
+        db, data.animal_id, None if data.actual_calving_date and data.calving_outcome != CalvingOutcome.ABORTION else AnimalSex.FEMALE, "Reproductive cycles can only be recorded for female animals"
     )
     await _check_cycle_refs(db, data.bull_assignment_id, data.calf_animal_id)
     max_number = (await db.execute(
         select(func.max(ReproductiveCycle.cycle_number)).where(ReproductiveCycle.animal_id == data.animal_id)
     )).scalar()
-    values = data.model_dump()
+    values = data.model_dump(exclude={"dam_tag", "offspring", "birth_farm_id"})
     values["bcs_at_service"] = _to_decimal(values["bcs_at_service"])
     values["bcs_at_calving"] = _to_decimal(values["bcs_at_calving"])
     if values["service_date"] and not values["expected_calving_date"]:
@@ -157,16 +160,22 @@ async def create_reproductive_cycle(
     cycle = ReproductiveCycle(**values, cycle_number=(max_number or 0) + 1, created_by=current_user.id)
     db.add(cycle)
     await db.flush()
-    await _recompute_cycle_fields(db, cycle)
+    if cycle.actual_calving_date and cycle.calving_outcome != CalvingOutcome.ABORTION:
+        dam = await db.get(Animal, cycle.animal_id)
+        await save_birth(db, dam_tag=data.dam_tag or dam.tag_number, species=dam.species,
+                         location_id=data.birth_farm_id or dam.location_id, birth_date=cycle.actual_calving_date,
+                         offspring=data.offspring, user_id=current_user.id, cycle=cycle)
+    if not cycle.offspring:
+        await _recompute_cycle_fields(db, cycle)
     try:
         await db.commit()
     except IntegrityError:
         await db.rollback()
         raise HTTPException(status_code=409, detail="Cycle number conflict, please retry")
-    if cycle.actual_calving_date:
+    if cycle.actual_calving_date and not cycle.offspring:
         await _sync_cycle_calving_status(db, cycle)
         await db.commit()
-    if cycle.calving_outcome is not None:
+    if cycle.calving_outcome is not None and not cycle.offspring:
         await _sync_lifetime_calvings(cycle.animal_id, db)
     return _cycle_response(await _load_cycle(db, cycle.id))
 
@@ -188,7 +197,22 @@ async def update_reproductive_cycle(
     current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.DATA_ENTRY)),
 ):
     cycle = await _load_cycle(db, cycle_id)
-    changes = {k: getattr(data, k) for k in data.model_fields_set}
+    changes = {k: getattr(data, k) for k in data.model_fields_set if k not in {"dam_tag", "offspring", "birth_farm_id"}}
+    birth_date = changes.get("actual_calving_date", cycle.actual_calving_date)
+    birth_outcome = changes.get("calving_outcome", cycle.calving_outcome)
+    if data.offspring is not None and not birth_date:
+        invalid("Birth date is required.")
+    birth_changed = data.offspring is not None or any(k in changes for k in ("actual_calving_date", "calving_outcome", "calf_animal_id"))
+    if birth_changed and birth_date and birth_outcome != CalvingOutcome.ABORTION:
+        dam = await db.get(Animal, cycle.animal_id)
+        await save_birth(db, dam_tag=data.dam_tag or dam.tag_number, species=dam.species,
+                         location_id=data.birth_farm_id or cycle.birth_farm_id or dam.location_id,
+                         birth_date=birth_date, offspring=data.offspring if data.offspring is not None else cycle.offspring,
+                         user_id=current_user.id, cycle=cycle)
+        for field in ('calving_outcome', 'calf_animal_id', 'calf_sex', 'status'):
+            changes.pop(field, None)
+    elif cycle.offspring and any(key in changes for key in ('actual_calving_date', 'calving_outcome', 'calf_animal_id')):
+        invalid('A recorded birth cannot be cleared or converted to an abortion.')
     for key in _CYCLE_NON_NULL:
         if changes.get(key, 0) is None:
             changes.pop(key)
@@ -200,14 +224,14 @@ async def update_reproductive_cycle(
         setattr(cycle, key, value)
     if "service_date" in changes and "expected_calving_date" not in changes and cycle.service_date:
         cycle.expected_calving_date = cycle.service_date + timedelta(days=GESTATION_DAYS)
-    if "service_date" in changes or "actual_calving_date" in changes:
+    if not cycle.offspring and ("service_date" in changes or "actual_calving_date" in changes):
         await _recompute_cycle_fields(db, cycle)
         await _refresh_following_cycles(db, cycle.animal_id, cycle.cycle_number)
     await db.commit()
-    if changes.get("actual_calving_date"):
+    if changes.get("actual_calving_date") and not cycle.offspring:
         await _sync_cycle_calving_status(db, cycle)
         await db.commit()
-    if "calving_outcome" in changes:
+    if "calving_outcome" in changes and not cycle.offspring:
         await _sync_lifetime_calvings(cycle.animal_id, db)
     return _cycle_response(await _load_cycle(db, cycle_id))
 
@@ -219,6 +243,8 @@ async def delete_reproductive_cycle(
     current_user: User = Depends(require_roles(UserRole.ADMIN)),
 ):
     cycle = await _load_cycle(db, cycle_id)
+    if cycle.offspring:
+        invalid("A cycle with registered offspring cannot be deleted.")
     animal_id, number = cycle.animal_id, cycle.cycle_number
     await db.delete(cycle)
     await db.flush()
@@ -243,24 +269,25 @@ async def get_animal_reproductive_history(
     cycles = result.scalars().all()
     calved = [c for c in cycles if c.actual_calving_date and c.calving_outcome != CalvingOutcome.ABORTION]
     intervals = [c.calving_interval_days for c in calved if c.calving_interval_days is not None]
-    calf_ids = {c.calf_animal_id for c in cycles if c.calf_animal_id}
+    cycle_calves = [(c, r["animal_id"]) for c in cycles for r in (c.offspring or [{"animal_id": c.calf_animal_id}]) if r.get("animal_id")]
+    calf_ids = {animal_id for _, animal_id in cycle_calves}
     calves = {}
     if calf_ids:
         rows = await db.execute(select(Animal).where(Animal.id.in_(calf_ids)))
         calves = {a.id: a for a in rows.scalars().all()}
     offspring = [
         OffspringEntry(
-            animal_id=c.calf_animal_id,
-            tag_number=calves[c.calf_animal_id].tag_number,
-            name=calves[c.calf_animal_id].name,
-            sex=calves[c.calf_animal_id].sex,
-            birth_date=calves[c.calf_animal_id].birth_date,
-            status=getattr(calves[c.calf_animal_id].status, "value", calves[c.calf_animal_id].status),
+            animal_id=calf_id,
+            tag_number=calves[calf_id].tag_number,
+            name=calves[calf_id].name,
+            sex=calves[calf_id].sex,
+            birth_date=calves[calf_id].birth_date,
+            status=getattr(calves[calf_id].status, "value", calves[calf_id].status),
             cycle_id=c.id,
             cycle_number=c.cycle_number,
             calving_date=c.actual_calving_date,
         )
-        for c in cycles if c.calf_animal_id in calves
+        for c, calf_id in cycle_calves if calf_id in calves
     ]
     return AnimalReproductiveSummary(
         offspring=offspring,

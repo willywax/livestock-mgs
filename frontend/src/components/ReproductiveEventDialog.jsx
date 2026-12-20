@@ -1,3 +1,4 @@
+import BirthOffspringRows, { blankOffspring, offspringError } from './BirthOffspringRows';
 import AnimalTagPicker from './AnimalTagPicker';
 import React, { useState } from 'react';
 import { toast } from 'sonner';
@@ -20,6 +21,8 @@ export default function ReproductiveEventDialog({ animal, onClose, onSaved, init
   const [form, setForm] = useState({ event_date: toISODate(new Date()), pd_result: 'pregnant', months_pregnant: '',
     calving_outcome: 'live', offspring_count: '1', abortion_stage: 'early', service_type: 'natural', bull_tag: '', vet: '', notes: '' });
   const [busy, setBusy] = useState(false);
+  const [offspring, setOffspring] = useState([blankOffspring()]);
+  const [error, setError] = useState('');
   const labels = reproductiveLabels(animal.species);
   const field = (key, value) => setForm((current) => ({ ...current, [key]: value }));
   const select = (key, label, options) => <div className="space-y-2">
@@ -41,8 +44,11 @@ export default function ReproductiveEventDialog({ animal, onClose, onSaved, init
         data.months_pregnant = form.pd_result === 'pregnant' && form.months_pregnant !== '' ? Number(form.months_pregnant) : null;
         data.vet = form.vet.trim() || null;
       } else if (type === 'calving') {
-        data.calving_outcome = form.calving_outcome;
-        data.offspring_count = Number(form.offspring_count);
+        const problem = offspringError(offspring);
+        if (problem) { setError(problem); return; }
+        data.offspring = offspring;
+        data.dam_tag = animal.tag_number;
+        data.birth_farm_id = animal.location_id;
       } else if (type === 'abortion') data.abortion_stage = form.abortion_stage;
       else if (type === 'service') {
         data.service_type = form.service_type;
@@ -61,7 +67,7 @@ export default function ReproductiveEventDialog({ animal, onClose, onSaved, init
       onSaved();
       onClose();
     } catch (err) {
-      toast.error(errText(err, 'Failed to record event'));
+      setError(errText(err, 'Failed to record event'));
     } finally { setBusy(false); }
   };
 
@@ -82,9 +88,8 @@ export default function ReproductiveEventDialog({ animal, onClose, onSaved, init
               <Input id="repro-vet" maxLength={100} value={form.vet} disabled={busy} onChange={(e) => field('vet', e.target.value)} /></div>
           </>}
           {type === 'calving' && <>
-            {select('calving_outcome', 'Outcome', [['live', 'Live'], ['stillbirth', 'Stillbirth']])}
-            <div className="space-y-2"><Label htmlFor="repro-count">Offspring count</Label>
-              <Input id="repro-count" type="number" min="0" step="1" required value={form.offspring_count} disabled={busy} onChange={(e) => field('offspring_count', e.target.value)} /></div>
+            <p className="text-sm">Dam: {animal.tag_number} · {animal.location_name || animal.farm}</p>
+            <BirthOffspringRows rows={offspring} onChange={setOffspring} />
           </>}
           {type === 'abortion' && select('abortion_stage', 'Stage', [['early', 'Early'], ['mid', 'Mid'], ['late', 'Late']])}
           {type === 'service' && <>
@@ -95,6 +100,7 @@ export default function ReproductiveEventDialog({ animal, onClose, onSaved, init
           </>}
           <div className="space-y-2"><Label htmlFor="repro-notes">Notes (optional)</Label>
             <Textarea id="repro-notes" value={form.notes} disabled={busy} onChange={(e) => field('notes', e.target.value)} /></div>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={() => setType(null)}>Back</Button>
             <Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save event'}</Button></DialogFooter>
         </form>

@@ -1,7 +1,7 @@
 """Reproduction: bull assignments, cycles, BCS records, standalone reproductive events."""
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, Enum as SQLEnum, String, Text, UniqueConstraint, func
+from sqlalchemy import Column, Date, DateTime, ForeignKey, Index, Integer, JSON, Numeric, Enum as SQLEnum, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 
 from database import Base
@@ -44,6 +44,9 @@ class ReproductiveCycle(Base):
     actual_calving_date = Column(Date, nullable=True)
     calving_outcome = Column(SQLEnum(CalvingOutcome), nullable=True)
     calf_sex = Column(SQLEnum(AnimalSex), nullable=True)
+    offspring = Column(JSON, nullable=True)
+    birth_farm_id = Column(Integer, ForeignKey("locations.id"), nullable=True)
+    birth_event_id = Column(Integer, ForeignKey("events.id"), nullable=True, unique=True)
     calf_animal_id = Column(Integer, ForeignKey("animals.id"), nullable=True)
     abortion_stage = Column(SQLEnum(AbortionStage), nullable=True)
     bcs_at_service = Column(Numeric(3, 1), nullable=True)   # 1.0-5.0

@@ -8,7 +8,8 @@ from models import AnimalAcquisitionType, AnimalIdentifierType, AnimalSex, Anima
 
 # Animal schemas
 class AnimalCreate(BaseModel):
-    tag_number: str
+    temp: bool = False
+    tag_number: str = ""
     name: Optional[str] = None
     species: SpeciesType
     category_id: int
@@ -55,6 +56,8 @@ class AnimalResponse(BaseModel):
     birth_date: Optional[date]
     mother_tag: Optional[str]
     mother_animal_id: Optional[int] = None
+    dam_id: Optional[int] = None
+    birth_farm_id: Optional[int] = None
     father_tag: Optional[str]
     acquisition_type: AnimalAcquisitionType
     acquisition_date: date

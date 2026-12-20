@@ -140,9 +140,17 @@ def _calving_rows_from_sources(cycles, birth_links, offspring_by_event, standalo
             seen_calves.add(row["calf_id"])
 
     for c in cycles:
-        add(dict(dam_id=c.animal_id, calved_date=c.actual_calving_date, outcome=c.calving_outcome,
-                 interval=c.calving_interval_days, calf_id=c.calf_animal_id, calf_sex=c.calf_sex,
-                 order=(0, c.id)))
+        offspring = getattr(c, 'offspring', None)
+        if offspring:
+            for index, child in enumerate(offspring):
+                add(dict(dam_id=c.animal_id, calved_date=c.actual_calving_date,
+                    outcome=CalvingOutcome.LIVE_CALF if child['outcome'] == 'LIVE' else CalvingOutcome.STILLBIRTH,
+                    interval=c.calving_interval_days, calf_id=child.get('animal_id'),
+                    calf_sex=AnimalSex(child['sex']), order=(0, c.id, index)))
+        else:
+            add(dict(dam_id=c.animal_id, calved_date=c.actual_calving_date, outcome=c.calving_outcome,
+                     interval=c.calving_interval_days, calf_id=c.calf_animal_id, calf_sex=c.calf_sex,
+                     order=(0, c.id)))
     covered |= {(r["dam_id"], r["calved_date"]) for r in rows}
     log_days = set()
     for event_id, dam_id, log_date in birth_links:
@@ -273,7 +281,7 @@ async def calving_report(
     rc = ReproductiveCycle
     cycles = (await db.execute(
         select(rc.id, rc.animal_id, rc.actual_calving_date, rc.calving_outcome, rc.calving_interval_days,
-               rc.calf_sex, rc.calf_animal_id)
+               rc.calf_sex, rc.calf_animal_id, rc.offspring)
         .where(rc.actual_calving_date.isnot(None),
                or_(rc.calving_outcome.is_(None), rc.calving_outcome != CalvingOutcome.ABORTION))
     )).all()

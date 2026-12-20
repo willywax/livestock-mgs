@@ -1,3 +1,4 @@
+import BirthOffspringRows, { birthRows, blankOffspring, offspringError } from './BirthOffspringRows';
 import React from 'react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -5,9 +6,8 @@ import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Badge } from './ui/badge';
 import AnimalTagPicker, { parseTags } from './AnimalTagPicker';
-import { Plus, Trash, X } from '@phosphor-icons/react';
+import { Trash } from '@phosphor-icons/react';
 import { SPECIES_CONFIG, EVENT_TYPES } from '../lib/utils';
-import { format } from 'date-fns';
 
 // Shared event form: used by New Daily Log and by the Add/Edit event dialogs on the log detail page.
 
@@ -40,115 +40,15 @@ const ABORTION_STAGES = [
 // ("KK-001, , KK-003"). When EVERY row is untagged the string is blank, so the backend creates
 // `count` temp-tag animals (and an edited Count is respected).
 export function buildOffspringTags(rows) {
-  if (rows.every(function(r) { return !r.has_tag; })) return '';
-  return rows.map(function(r) { return r.has_tag ? r.tag.trim() : ''; }).join(', ');
+  const live = birthRows(rows).filter((r) => r.outcome === 'LIVE');
+  if (live.every((r) => r.temp)) return '';
+  return live.map((r) => r.temp ? '' : r.tag.trim()).join(', ');
 }
 
-function OffspringEntries({ event, index, locationName, logDate, onPatch }) {
-  const rows = event.offspring_rows && event.offspring_rows.length > 0
-    ? event.offspring_rows
-    : [{ has_tag: true, tag: '' }];
-  const allTemp = rows.every(function(r) { return !r.has_tag; });
-  const countNum = parseInt(event.count, 10) || 0;
-  const prefix = (locationName || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'UNK';
-  const example = `TEMP-${prefix}-${format(logDate, 'yyyyMMdd')}-001 (example)`;
-
-  // Count follows the number of rows only when rows are added/removed (so typing never overwrites it)
-  function commit(nextRows, resizeCount) {
-    const patch = { offspring_rows: nextRows, offspring_tags: buildOffspringTags(nextRows) };
-    if (resizeCount) patch.count = nextRows.length;
-    onPatch(index, patch);
-  }
-  function setRow(i, change) {
-    commit(rows.map(function(r, k) { return k === i ? { ...r, ...change } : r; }), false);
-  }
-
-  return (
-    <div className="space-y-2" data-testid={`offspring-entries-${index}`}>
-      {rows.map(function(row, i) {
-        return (
-          <div key={i} className="flex items-center gap-2" data-testid={`offspring-row-${index}-${i}`}>
-            <div className="flex shrink-0 rounded-md border border-input p-0.5">
-              <Button
-                type="button"
-                size="sm"
-                variant={row.has_tag ? 'default' : 'ghost'}
-                className="h-7 px-2 text-xs"
-                onClick={function() { setRow(i, { has_tag: true }); }}
-                data-testid={`offspring-has-tag-${index}-${i}`}
-              >
-                Has tag
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={!row.has_tag ? 'default' : 'ghost'}
-                className="h-7 px-2 text-xs"
-                onClick={function() { setRow(i, { has_tag: false }); }}
-                data-testid={`offspring-no-tag-${index}-${i}`}
-              >
-                No tag yet
-              </Button>
-            </div>
-            {row.has_tag ? (
-              <Input
-                value={row.tag}
-                onChange={function(e) { setRow(i, { tag: e.target.value }); }}
-                placeholder="Newborn tag number"
-                data-testid={`offspring-tag-${index}-${i}`}
-              />
-            ) : allTemp ? (
-              <span className="flex-1 text-xs text-muted-foreground">Temp tag</span>
-            ) : (
-              <Input
-                disabled
-                value=""
-                placeholder={example}
-                title="Temp tag will be auto-generated"
-                data-testid={`offspring-temp-${index}-${i}`}
-              />
-            )}
-            {i === 0 ? (
-              <span className="h-9 w-9 shrink-0" aria-hidden="true" />
-            ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="shrink-0"
-                aria-label={`Remove offspring ${i + 1}`}
-                onClick={function() { commit(rows.filter(function(_, k) { return k !== i; }), true); }}
-                data-testid={`offspring-remove-${index}-${i}`}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            )}
-          </div>
-        );
-      })}
-      {allTemp && (
-        <p className="text-xs text-amber-700" data-testid={`offspring-temp-note-${index}`}>
-          {countNum > 0
-            ? `${countNum} temp tag${countNum !== 1 ? 's' : ''} will be auto-generated based on count (e.g. ${example.replace(' (example)', '')})`
-            : 'Set a count above 0 to auto-generate temp tags'}
-        </p>
-      )}
-      {!allTemp && rows.some(function(r) { return !r.has_tag; }) && (
-        <p className="text-xs text-muted-foreground">Temp tag will be auto-generated for “No tag yet” rows</p>
-      )}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="gap-1"
-        onClick={function() { commit(rows.concat({ has_tag: true, tag: '' }), true); }}
-        data-testid={`offspring-add-${index}`}
-      >
-        <Plus className="h-3 w-3" />
-        Add offspring
-      </Button>
-    </div>
-  );
+function OffspringEntries({ event, index, onPatch }) {
+  return <BirthOffspringRows rows={event.offspring_rows || [blankOffspring()]}
+    onChange={(rows) => onPatch(index, { offspring_rows: rows, offspring_tags: buildOffspringTags(rows),
+      count: rows.filter((row) => row.outcome === 'LIVE').length })} />;
 }
 
 export function EventFormItem({ event, index, categories, locations, diseases, locationId, logDate, onUpdate, onPatch, onRemove, mode = 'create', deathCauses = [] }) {
@@ -236,14 +136,15 @@ export function EventFormItem({ event, index, categories, locations, diseases, l
           <Input
             type="number"
             min="0"
-            value={event.count}
+            readOnly={eventType === 'birth'}
+            value={eventType === 'birth' ? birthRows(event.offspring_rows).filter((r) => r.outcome === 'LIVE').length : event.count}
             onChange={(e) => onUpdate(index, 'count', e.target.value)}
             data-testid={`count-${index}`}
           />
         </div>
       </div>
 
-      <div className="space-y-2">
+      {eventType !== 'birth' && <div className="space-y-2">
         <Label>Animal Tag(s)</Label>
         {usePicker ? (
           <AnimalTagPicker
@@ -268,9 +169,9 @@ export function EventFormItem({ event, index, categories, locations, diseases, l
         {!usePicker && (eventType === 'bought' || eventType === 'gift_in') && (
           <p className="text-xs text-muted-foreground">New arrivals are not in the register yet, so enter their tags by hand.</p>
         )}
-      </div>
+      </div>}
 
-      {!['category_change', 'abortion', 'pd_test', 'service'].includes(eventType) && (
+      {!['birth', 'category_change', 'abortion', 'pd_test', 'service'].includes(eventType) && (
         <div className="space-y-2">
           <div className="flex items-center gap-2">
             <Label>Category</Label>
@@ -393,7 +294,7 @@ export function EventFormItem({ event, index, categories, locations, diseases, l
       {eventType === 'birth' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-3 bg-green-50 rounded-lg">
           <div className="space-y-2">
-            <Label>Mother Tag (Dam)</Label>
+            <Label>Dam tag *</Label>
             <AnimalTagPicker
               locationId={locationId}
               species={event.species}
@@ -407,7 +308,7 @@ export function EventFormItem({ event, index, categories, locations, diseases, l
             />
           </div>
           <div className="space-y-2">
-            <Label>Offspring Tag(s)</Label>
+            <Label>Offspring</Label>
             <OffspringEntries
               event={event}
               index={index}
@@ -575,6 +476,7 @@ export function EventFormItem({ event, index, categories, locations, diseases, l
         </div>
       )}
 
+      {eventType === 'birth' && validateEvent(event) && <p role="alert" className="text-sm text-destructive">{validateEvent(event)}</p>}
       {/* Gift fields: the create endpoint does not accept them, so they are editable after saving only */}
       {editing && (eventType === 'gift_in' || eventType === 'gift_out') && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-3 bg-purple-50 rounded-lg">
@@ -646,7 +548,7 @@ export function blankEvent() {
     months_pregnant: '',
     mother_tag: '',
     offspring_tags: '',
-    offspring_rows: [{ has_tag: true, tag: '' }],
+    offspring_rows: [blankOffspring()],
     buyer_name: '',
     buyer_phone: '',
     buyer_address: '',
@@ -738,7 +640,7 @@ export function eventFromApi(e) {
     months_pregnant: str(e.months_pregnant),
     mother_tag: e.mother_tag || '',
     offspring_tags: e.offspring_tags || '',
-    offspring_rows: rows,
+    offspring_rows: e.offspring?.length ? e.offspring : rows,
     buyer_name: e.buyer_name || '',
     buyer_phone: e.buyer_phone || '',
     buyer_address: e.buyer_address || '',
@@ -757,11 +659,8 @@ export function validateEvent(event) {
     if (event.pd_result === 'pregnant' && event.months_pregnant !== '' && (!Number.isInteger(months) || months < 0 || months > 12)) return 'Months pregnant must be a whole number from 0 to 12';
   }
   if (event.event_type === 'birth') {
-    const rows = event.offspring_rows || [];
-    for (let r = 0; r < rows.length; r++) {
-      if (rows[r].has_tag && !rows[r].tag.trim()) return `Offspring ${r + 1} needs a tag number, or choose "No tag yet"`;
-      if (rows[r].has_tag && rows[r].tag.includes(',')) return `Offspring ${r + 1} tag cannot contain a comma`;
-    }
+    if (!event.mother_tag?.trim()) return 'Dam tag is required.';
+    return offspringError(event.offspring_rows);
   }
   if (event.event_type === 'transfer') {
     if (!event.from_location_id || !event.to_location_id) return 'Transfer requires both source and destination locations';
@@ -800,6 +699,7 @@ export function eventToCreatePayload(e) {
     months_pregnant: e.event_type === 'pd_test' && e.pd_result === 'pregnant' && e.months_pregnant !== '' ? Number(e.months_pregnant) : null,
     mother_tag: e.mother_tag || null,
     offspring_tags: e.offspring_tags || null,
+    offspring: e.event_type === 'birth' ? birthRows(e.offspring_rows) : null,
     buyer_name: e.buyer_name || null,
     buyer_phone: e.buyer_phone || null,
     buyer_address: e.buyer_address || null,
@@ -836,6 +736,7 @@ export function eventToUpdatePayload(e) {
   } else if (type === 'birth') {
     payload.mother_tag = e.mother_tag || '';
     payload.offspring_tags = buildOffspringTags(e.offspring_rows || []);
+    payload.offspring = birthRows(e.offspring_rows);
   } else if (type === 'sold') {
     payload.buyer_name = e.buyer_name || '';
     payload.buyer_phone = e.buyer_phone || '';

@@ -163,7 +163,7 @@ async def test_calving_hook_moves_heifer_to_cow_once(client, db_session):
     await make_stock(db_session, FARM_ID, CATTLE, cow, 5)
 
     r = await client.post(f"/api/animals/{animal_id}/reproductive-events", headers=auth("data_entry"),
-                          json={"event_type": "calving", "event_date": "2026-06-01", "calving_outcome": "live"})
+                          json={"event_type": "calving", "event_date": "2026-06-01", "calving_outcome": "live", "offspring": [{"outcome": "LIVE", "temp": True, "sex": "female"}]})
     assert r.status_code == 200, r.text
     db_session.expire_all()
     assert (await db_session.get(Animal, animal_id)).category_id == cow
@@ -174,7 +174,7 @@ async def test_calving_hook_moves_heifer_to_cow_once(client, db_session):
 
     # second calving: already a cow, no further transition and no stock change
     again = await client.post(f"/api/animals/{animal_id}/reproductive-events", headers=auth("data_entry"),
-                              json={"event_type": "calving", "event_date": "2027-06-01", "calving_outcome": "live"})
+                              json={"event_type": "calving", "event_date": "2027-06-01", "calving_outcome": "live", "offspring": [{"outcome": "LIVE", "temp": True, "sex": "female"}]})
     assert again.status_code == 200
     db_session.expire_all()
     assert await stock_count(db_session, FARM_ID, CATTLE, cow) == 6
@@ -186,7 +186,7 @@ async def test_calving_hook_failure_never_blocks_the_calving_record(client, db_s
     animal_id, heifer = await make_animal(db_session, "C-2", "Mitamba", AnimalSex.FEMALE, months_ago(30))
     await make_stock(db_session, FARM_ID, CATTLE, heifer, 0)  # stock cannot cover the move
     r = await client.post(f"/api/animals/{animal_id}/reproductive-events", headers=auth("admin"),
-                          json={"event_type": "calving", "event_date": "2026-06-01", "calving_outcome": "live"})
+                          json={"event_type": "calving", "event_date": "2026-06-01", "calving_outcome": "live", "offspring": [{"outcome": "LIVE", "temp": True, "sex": "female"}]})
     assert r.status_code == 200, r.text
     db_session.expire_all()
     animal = await db_session.get(Animal, animal_id)
