@@ -1,5 +1,7 @@
 # ShambaManager — Project Context (handoff file)
 
+> Deployment update 2026-12-21: application commit `3c4e5de` is on `origin/main` and live on both Cloud Run services in `elitagroup`, `us-central1`, with all seven December SQL migrations applied. See [DEPLOYMENT.md](DEPLOYMENT.md) for verification and rollback. The refresh snapshot below predates this deployment.
+
 Refreshed 2026-12-21 by `/update-context` on branch `docs/dec-2026` at `697ce8f` (the code is identical to `main` = `feat/mortality` = `cd3cda6`). All 14 sections were re-checked against the repo. Deployment and database state were not inspected (Unverified). Earlier releases recorded in `docs/DEPLOYMENT.md`: `9e88f27` (2026-11-10, daily-log reproductive sync), `8fcc4ca` (2026-11-21, lifetime calvings and reports router) and later report releases; none of the December 2026 branches is recorded as deployed.
 
 ## 1. How to use this file

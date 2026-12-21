@@ -1,4 +1,15 @@
 # Deployment
+## Verified release: 2026-12-21 - December livestock features
+- Application commit `3c4e5de` fast-forwarded into default branch `main` and pushed to `origin`.
+- Built from a clean Git archive and deployed to `elitagroup`, `us-central1`. Backend `shamba-backend-3c4e5de` and frontend `srcstock-3c4e5de` each serve 100% of traffic; runtime configuration retained.
+- Successful Cloud Builds: backend `d893b9d0-3345-4df9-9106-add0f206e8e9`, frontend `0aa13cce-e660-40ef-8d20-84beef32788a`. Images tagged `3c4e5de`.
+- Applied seven migrations to the live backend database: `add_tag_search_indexes.sql`, `add_birth_tags.sql`, `add_cycle_source.sql`, `add_cycle_outcome.sql`, `add_animal_dam_changes.sql`, `add_mortality_year.sql`, `add_herd_opening_stale.sql`. All 33 ORM tables and columns validated; no invalid indexes.
+- First applied the migrations twice to isolated PostgreSQL 16 initialized from the previous release ORM schema. Both passes and current ORM validation succeeded. Temporary test container stopped afterward.
+- Validation: 334 isolated backend tests, 48 frontend tests, syntax lint, import check, and frontend production build passed. Existing deprecation, dependency and React hook warnings remain.
+- Live checks: API OpenAPI, frontend HTML and main JavaScript returned HTTP 200. New birth, cycle, family, mortality and close-year routes present; deployed JavaScript includes To tag. Authenticated browser workflows not exercised.
+- Historical calving/abortion backfills were not run. Close-year scheduler and runtime settings were not configured by this release.
+- Rollback traffic targets: `shamba-backend-39f57f1` and `srcstock-39f57f1`. Leave additive migrations in place.
+
 ## Verified release: 2026-12-08 - abortion and reproductive-status reports
 - Default branch `main` fast-forwarded and pushed to application release commit `39f57f1`, including fixes `b46f433` and `86c8dc4` and the preceding calving-report changes.
 - Built from a clean Git archive; backend `shamba-backend-39f57f1` and frontend `srcstock-39f57f1` serve 100% of traffic in `elitagroup`, `us-central1`. Runtime configuration retained.
