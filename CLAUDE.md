@@ -8,15 +8,16 @@ Configure `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `REACT_APP_BACKEND_URL` 
 | Purpose | Command (from) | Status |
 |---|---|---|
 | Import smoke test | `python -c "import server"` (backend; set dummy `DATABASE_URL` and `JWT_SECRET` in the shell first) | works (2026-11-08). Starts nothing and connects to nothing, but proves imports/routes load. Other test modules are live-HTTP (off-limits) |
-| Backend tests | `cd backend && python -m pytest tests/test_auth.py tests/test_stock.py tests/test_events.py tests/test_reproduction.py -q` (backend) | works (2026-11-21): the four modules give 109 passed; all SQLite-mocked modules (`python -m pytest tests -q --ignore=tests/test_disease_events.py --ignore=tests/test_csv_import.py --ignore=tests/test_dashboard_analytics.py`) give 246 passed in ~40s. SQLite in-memory via aiosqlite, `httpx.ASGITransport`, no server/network/Neon; needs `pytest-asyncio`. Does NOT validate PostgreSQL enums/JSONB/locking |
+| Backend tests | `cd backend && python -m pytest tests/test_auth.py tests/test_stock.py tests/test_events.py tests/test_reproduction.py -q` (backend) | works (2026-11-21): the four modules give 109 passed; all SQLite-mocked modules (`python -m pytest tests -q --ignore=tests/test_disease_events.py --ignore=tests/test_csv_import.py --ignore=tests/test_dashboard_analytics.py`) give 307 passed in ~85s (2026-12-21, `feat/family-tab`). SQLite in-memory via aiosqlite, `httpx.ASGITransport`, no server/network/Neon; needs `pytest-asyncio`. Does NOT validate PostgreSQL enums/JSONB/locking |
 | Syntax lint | `python -m flake8 --select=E9,F63,F7,F82 .` (backend) | works (0 findings). Full flake8 has ~1,270 style findings: no baseline, do not "fix" them |
 | Test DB | `docker compose -f docker-compose.test.yml up -d --wait` then `down -v` | not verified (Docker daemon was off). Port 5433, loopback only, no password |
 | Backend run | `python -m uvicorn server:app --reload --port 8000` (backend) | denied for Claude in settings; the user runs it. Needs a reachable DB and runs DDL + seeding: use the test DB only |
 | Backend install | `python -m pip install -r requirements.txt` (backend) | not verified |
 | Frontend install/run | `yarn install --frozen-lockfile`; `npm start` (frontend) | not verified |
 | Frontend build (+ESLint) | `npm run build` (frontend) | works (2026-11-08, compiled; warnings not reviewed). Overwrites ignored `frontend/build/` |
-| Frontend tests | `npm test -- --watchAll=false` (frontend) | works (2026-12-21): 10 suites, 45 tests (jest via craco) |
+| Frontend tests | `npm test -- --watchAll=false` (frontend) | works (2026-12-21): 11 suites, 48 tests (jest via craco) |
 | Migrations | none. See Schema safety | n/a |
+| Abortion backfill | `python -m scripts.backfill_abortions` (dry run, the default), then `--apply` (backend) | not run on any database; needs migrations/add_cycle_outcome.sql applied first (decision 0014). Writes data in one transaction |
 | Calving backfill | `python -m scripts.backfill_calvings --dry-run`, then without the flag (backend) | not run on any database; owner runs it against the test DB first (decision 0013). Writes data in one transaction |
 | Deploy | `gcloud ...` in README_DEPLOY_GCP.md, frontend/cloudbuild.yaml | not verified; only via `/release`, only when asked |
 Live-HTTP tests (`backend/tests/test_disease_events.py`, `test_csv_import.py`, `test_dashboard_analytics.py`, root `backend_test.py`) call a URL from `REACT_APP_BACKEND_URL` (one falls back to a remote host). Never run them unless that URL is the local test backend.

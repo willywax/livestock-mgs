@@ -37,8 +37,15 @@ The board covers active registered females, with overlapping categories rather t
 
 ## Cycle results (2026-12-21, decision 0014)
 - Every reproductive cycle has one result: Calved (date, live / stillbirth / assisted), Aborted (date, stage), Open (not pregnant or PD error), Unknown (lost track) or In progress. An in-progress cycle past its expected date is overdue.
-- A daily-log abortion (dam = mother tag, or the animal tag when there is no mother tag) and a Reproduction-page abortion close the dam's newest cycle without a result as Aborted on that date; with no such cycle a new Aborted cycle is created. A birth closes the same cycle (one shared lookup). Deleting or editing the daily-log abortion undoes its close unless the cycle was changed since.
+- A daily-log abortion (dam = mother tag, or the animal tag when there is no mother tag) and a Reproduction-page abortion close the dam's newest cycle without a result as Aborted on that date; with no such cycle a new Aborted cycle is created. A birth closes the same cycle (one shared lookup). Deleting or editing the daily-log abortion undoes its close unless the cycle was changed since. The close is part of the save: an abortion naming a tag that is not a registered female is refused. When the dam's tag fell off, record the abortion without a tag; retag her within 30 days and add her tag to the abortion from the To tag page, which then closes her cycle.
 - Admins close old cycles in bulk or from a CSV on Breeding -> "Close old cycles". Every change records who, when, and the values before and after.
+
+## Family tab (2026-12-21, decision 0015)
+- A dam is `dam_id`, else a `mother_tag` naming exactly one female of the same species on the calf's farm. The sire is not recorded.
+- Offspring are listed per calving (cycle with a CALVED or ABORTED result); twins share a row group, stillbirths show without a tag, abortions show as a row with no calf.
+- Weaned = a registered live calf that reached 7 months alive, or left (sold, died, missing) at 7 months or older. Calves under 7 months are not in the base. Weaned % = weaned ÷ base.
+- Offspring sales = live offspring with status sold by a SOLD event (gifts out excluded); price per head from the sale detail.
+- Set dam (admin): same species, female, at least one gestation older (cattle 283 days, sheep/goats 150); unknown birth dates are allowed and logged as unchecked.
 
 ## Calvings and calving rate (2026-12-20, decision 0013)
 - A calving is one `reproductive_cycles` row with an actual calving date. Same dam, births within 2 days = one calving (twins); a twin count is the number of calvings with two or more offspring.

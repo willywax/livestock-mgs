@@ -22,6 +22,7 @@ backend/
 | `routers/animal_identifiers.py` | 216 | 5 | Animal identifiers (EID, brand, ...) and the identifier import. `/admin/import/animal-identifiers`, `/animals/{id}/identifiers` |
 | `routers/animal_notes.py` | 82 | 4 | Animal notes |
 | `routers/animal_photos.py` | 232 | 4 | Photos in Google Cloud Storage (`_gcs_*` helpers, `MAX_PHOTO_BYTES` live here) |
+| `routers/animal_family.py` | 40 | 2 | Family tab and admin Set dam (`services/family.py`). `/animals/{id}/family`, `/animals/{id}/dam` |
 | `routers/animal_timeline.py` | 117 | 2 | Animal activity timelines |
 | `routers/animals.py` | 678 | 12 | Animal register: list/create/update, bulk import, lookup, repeat breeders, transfer, replace-tag, location history, `/templates/animals` |
 | `routers/auth.py` | 108 | 6 | Login, `/auth/me`, user CRUD |

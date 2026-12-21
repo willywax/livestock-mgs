@@ -160,3 +160,19 @@ class CategoryTransition(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index('ix_category_transitions_date', 'transition_date'),)
+
+
+class AnimalDamChange(Base):
+    """Audit row for an admin "Set dam" change (routers/animal_family.py). Append-only."""
+    __tablename__ = "animal_dam_changes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    animal_id = Column(Integer, ForeignKey("animals.id"), nullable=False, index=True)
+    old_dam_id = Column(Integer, nullable=True)        # no FK: history outlives a removed animal
+    new_dam_id = Column(Integer, nullable=True)
+    old_mother_tag = Column(String(100), nullable=True)
+    new_mother_tag = Column(String(100), nullable=True)
+    age_checked = Column(Boolean, nullable=False, default=True)  # False: a birth date was unknown
+    note = Column(Text, nullable=True)
+    changed_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    changed_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)

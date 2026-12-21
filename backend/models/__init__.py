@@ -43,6 +43,7 @@ from models.animals import (  # noqa: F401
     AnimalIdentifier,
     CategoryTransitionRule,
     CategoryTransition,
+    AnimalDamChange,
 )
 from models.health import (  # noqa: F401
     HealthInterval,

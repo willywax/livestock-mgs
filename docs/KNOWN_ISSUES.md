@@ -82,13 +82,24 @@ The requested navigation includes future routes `/stock`, `/reports/sales`, and 
 - `frontend/src/components/ReportTabs.jsx` is not imported anywhere and still expects the old calving response shape (dead code, left in place).
 - Verified on SQLite (tests/test_calving.py, tests/test_reports_router.py) and by `npm run build` only: not run on PostgreSQL, not checked in a browser, backfill not run on any real data.
 
+## Family tab (2026-12-21, branch `feat/family-tab`)
+- `PUT /api/animals/{id}` still lets admin and data_entry edit `mother_tag` with no audit row; only Set dam is logged. Not changed here.
+- Children found by `mother_tag` are prefiltered on exact normalised tag/identifier equality before the register's resolver confirms them, so a `mother_tag` that matches only by suffix or prefix is not listed as offspring or sibling (the register's dam link can still show it).
+- A female's "own offspring" count uses her cycles and `dam_id` children, not `mother_tag` text.
+- Weaned/exit dates come from the latest active SOLD/GIFT_OUT/DEATH/MISSING daily-log link, else `status_changed_at`; a sold or dead calf with neither counts as not weaned.
+- Set dam does not move the calf into the dam's cycles, so the calf shows as "no calving record" until a calving is recorded or backfilled.
+- The family endpoint runs one tag lookup per candidate child (N+1); fine for one dam, not meant for lists.
+- Verified on SQLite (tests/test_family.py) and by the frontend jest tests and `npm run build` only: not run on PostgreSQL, the page not checked in a browser.
+
 ## Cycle results and closing old cycles (2026-12-21, branch `feat/cycle-outcome`)
-- Abortion closes run inside the best-effort daily-log link sync (savepoint): if that sync fails, the event is saved with a warning and the cycle is not closed. Untagged count-only abortions close nothing (no dam).
+- Changed 2026-12-22: the abortion close is strict and commits with the event (daily-log create/edit/delete and Reproduction page). A named dam tag that is not one registered female returns 422 and nothing is saved. An untagged abortion (tag fell off) still saves as "dam pending" and is listed on the To tag page for a year, red after `ABORTION_RETAG_DAYS` (30); adding her tag to the event closes her cycle. The 30 days is a reminder only, nothing is blocked after it.
+- On an abortion edit, the dam is checked before the best-effort register reverse runs, but that reverse still commits on its own first (unchanged); a failure after it leaves the old links deactivated.
 - A daily-log abortion closes a cycle only from the newest cycle without a result whose service date is not after the abortion. Existing aborted cycles for the same dam and day are reused (no duplicate). Abortions recorded before this change are not applied to old cycles: use the "Close old cycles" screen.
-- Reverts from a daily-log edit or delete are logged with `changed_by` NULL (the reverse path does not carry the user). A cycle changed after the abortion closed it is left as it is.
+- Every `reproductive_cycle_changes` row has a user: reverts carry the editing/deleting user, jobs use the inactive "system" user (phone `system`, created on first use, random password, cannot log in). A cycle changed after the abortion closed it is left as it is on revert.
 - Reproduction-page abortions cannot be deleted (no route), so their close is never reverted.
 - OPEN/UNKNOWN closes set the cycle status to OPEN and, only when it is the dam's latest cycle and she reads pregnant, set her `reproductive_status` to open/unknown directly. For a dam with a daily-log replay journal, a later replay can bring back the journal's status. The reproductive-status report ignores a cycle closed as UNKNOWN and uses the animal record.
-- CSV rows have no abortion stage, calf sex or outcome column: CSV CALVED saves outcome LIVE_CALF and only links an already registered calf.
+- CSV optional columns (2026-12-22): `outcome` (default LIVE_CALF), `abortion_stage`, `calf_sex`, `calf_temp`. A calf_tag that is not registered is accepted only with `calf_sex` and then registers the calf; a calf tag or temp calf needs a live outcome.
+- `scripts/backfill_abortions.py` matches a cycle only when it has a service or PD date before the abortion; a cycle with neither is not closed (a new ABORTED cycle is created instead). Created cycles get `cycle_number` MAX+1 and `source` BACKFILL. The script does not change animal reproductive status (the daily-log replay already did). Not run on any database from this session.
 - "Possible calves" on the screen lists any animal registered with the dam and born after the estimated conception; it is a hint, nothing is linked automatically.
 - Verified on SQLite (tests/test_cycle_outcome.py; full SQLite suite) and by `npm run build` plus the frontend jest tests only: not run on PostgreSQL, the screen not checked in a browser.
 

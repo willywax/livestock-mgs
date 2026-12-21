@@ -1,5 +1,6 @@
 import DailyLogTimeline from '../components/DailyLogTimeline';
 import ReproductiveEventDialog from '../components/ReproductiveEventDialog';
+import FamilyTab from '../components/FamilyTab';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { differenceInCalendarDays, format, intervalToDuration } from 'date-fns';
@@ -706,10 +707,39 @@ function AddNoteDialog({ open, onClose, onSaved, animalId }) {
   );
 }
 
+// Breeding tab: breeding-age females (24 mo cattle, 18 mo sheep/goats), or with no birth date, or with any cycle.
+const BREEDING_AGE_MONTHS = { cattle: 24, sheep: 18, goat: 18 };
+export function showBreedingTab(animal, cycleCount) {
+  if (!animal || animal.sex !== 'female') return false;
+  if (cycleCount > 0 || !animal.birth_date) return true;
+  const born = parseDate(animal.birth_date);
+  const now = new Date();
+  const months = (now.getFullYear() - born.getFullYear()) * 12 + now.getMonth() - born.getMonth()
+    - (now.getDate() < born.getDate() ? 1 : 0);
+  return months >= (BREEDING_AGE_MONTHS[animal.species] || 24);
+}
+
+function TimelineViews({ animalId, items, loading, canWrite, onAddNote }) {
+  const [view, setView] = useState('activity');
+  return (
+    <div className="space-y-3">
+      <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="Timeline view">
+        {[['activity', 'Activity'], ['daily-log', 'Daily logs']].map(([value, label]) => (
+          <Button key={value} size="sm" variant={view === value ? 'default' : 'ghost'} aria-pressed={view === value}
+            onClick={() => setView(value)}>{label}</Button>
+        ))}
+      </div>
+      {view === 'activity'
+        ? <TimelineTab items={items} loading={loading} canWrite={canWrite} onAddNote={onAddNote} />
+        : <DailyLogTimeline key={animalId} animalId={animalId} />}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Tab 1: timeline
 // ---------------------------------------------------------------------------
-function TimelineTab({ items, loading, canWrite, onAddNote }) {
+function TimelineTab({ items, loading, canWrite, onAddNote, emptyText }) {
   return (
     <div className="space-y-4" data-testid="timeline-tab">
       {canWrite && (
@@ -723,7 +753,7 @@ function TimelineTab({ items, loading, canWrite, onAddNote }) {
         <div className="space-y-3">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-12" />)}</div>
       ) : items.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          No events recorded yet — service, health and note events will appear here
+          {emptyText || 'No events recorded yet — service, health and note events will appear here'}
         </p>
       ) : (
         <ol>
@@ -1014,40 +1044,6 @@ function ReproductionTab({ animal, history, loading, canWrite, onChanged }) {
           </Card>
         ))}
       </div>
-      {history.offspring?.length > 0 && (
-        <Card data-testid="offspring-list">
-          <CardContent className="p-4 space-y-2">
-            <h3 className="font-heading text-lg font-semibold">{terms.offspring} records</h3>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Tag</TableHead>
-                  <TableHead>Sex</TableHead>
-                  <TableHead>Born</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Cycle</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {history.offspring.map((o) => (
-                  <TableRow key={o.animal_id}>
-                    <TableCell>
-                      <Link to={`/animals/${o.animal_id}`} className="text-primary underline underline-offset-2">
-                        {o.tag_number}
-                      </Link>
-                      {o.name && <span className="ml-2 text-muted-foreground">{o.name}</span>}
-                    </TableCell>
-                    <TableCell className="capitalize">{o.sex || '—'}</TableCell>
-                    <TableCell>{fmt(o.birth_date || o.calving_date)}</TableCell>
-                    <TableCell className="capitalize">{o.status || '—'}</TableCell>
-                    <TableCell>#{o.cycle_number}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
-      )}
       {history.cycles.length === 0 ? (
         <p className="text-sm text-muted-foreground">No reproductive history recorded</p>
       ) : (
@@ -1359,6 +1355,7 @@ function AnimalDetail() {
     );
   }
 
+  const breeding = showBreedingTab(animal, history?.cycles?.length || 0);
   return (
     <div className="space-y-4" data-testid="animal-detail-page">
       <Button asChild variant="ghost" size="sm" className="gap-2 px-0">
@@ -1374,37 +1371,52 @@ function AnimalDetail() {
             reproductiveSummary={reproductiveSummary?.animalId === id ? reproductiveSummary.data : null} />
         </div>
         <div className="lg:col-span-2">
-          <Tabs defaultValue="timeline" onValueChange={(tab) => { if (tab === 'reproduction') loadReproductiveSummary(); }}>
+          <Tabs key={id} defaultValue="overview" onValueChange={(tab) => { if (tab === 'reproduction') loadReproductiveSummary(); }}>
             <TabsList>
+              <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="family">Family</TabsTrigger>
+              {breeding && <TabsTrigger value="reproduction">Breeding</TabsTrigger>}
+              <TabsTrigger value="health">Health</TabsTrigger>
               <TabsTrigger value="timeline">Timeline</TabsTrigger>
-              <TabsTrigger value="daily-log-timeline">Daily Log Timeline</TabsTrigger>
-              <TabsTrigger value="reproduction">Breeding</TabsTrigger>
-              <TabsTrigger value="bcs">BCS</TabsTrigger>
-              <TabsTrigger value="notes">Notes</TabsTrigger>
-              <TabsTrigger value="movements">Movement history</TabsTrigger>
             </TabsList>
-            <TabsContent value="daily-log-timeline" className="pt-4"><DailyLogTimeline key={id} animalId={id} /></TabsContent>
+            <TabsContent value="overview" className="pt-4 space-y-6">
+              <section className="space-y-2">
+                <h3 className="font-heading text-lg font-semibold">Notes</h3>
+                <NotesTab
+                  animalId={animal.id} notes={notes} loading={loading.notes} canWrite={isDataEntry}
+                  isAdmin={isAdmin} onChanged={afterNoteChange} onAddNote={() => setNoteDialog(true)}
+                />
+              </section>
+              <section className="space-y-2">
+                <h3 className="font-heading text-lg font-semibold">Movement history</h3>
+                <MovementHistoryTab items={locHistory} loading={loading.locHistory} />
+              </section>
+            </TabsContent>
+            <TabsContent value="family" className="pt-4">
+              <FamilyTab key={id} animalId={animal.id} isAdmin={isAdmin} onDamChanged={reloadAnimal} />
+            </TabsContent>
+            {breeding && (
+              <TabsContent value="reproduction" className="pt-4">
+                <ReproductionTab
+                  animal={animal} history={history} loading={loading.history}
+                  canWrite={isDataEntry} onChanged={afterCycleChange}
+                />
+                <ReproductiveEvents key={id} animal={animal} canWrite={isDataEntry} onChanged={loadReproductiveSummary} />
+              </TabsContent>
+            )}
+            <TabsContent value="health" className="pt-4 space-y-6">
+              <section className="space-y-2">
+                <h3 className="font-heading text-lg font-semibold">Body condition</h3>
+                <BCSTab animalId={animal.id} records={bcs} loading={loading.bcs} canWrite={isDataEntry} onChanged={afterBcsChange} />
+              </section>
+              <section className="space-y-2">
+                <h3 className="font-heading text-lg font-semibold">Health events</h3>
+                <TimelineTab items={timeline.filter((t) => t.event_category === 'HEALTH')} loading={loading.timeline} canWrite={false}
+                  emptyText="No dipping, vaccination or deworming recorded for this animal's group" />
+              </section>
+            </TabsContent>
             <TabsContent value="timeline" className="pt-4">
-              <TimelineTab items={timeline} loading={loading.timeline} canWrite={isDataEntry} onAddNote={() => setNoteDialog(true)} />
-            </TabsContent>
-            <TabsContent value="reproduction" className="pt-4">
-              <ReproductionTab
-                animal={animal} history={history} loading={loading.history}
-                canWrite={isDataEntry} onChanged={afterCycleChange}
-              />
-              <ReproductiveEvents key={id} animal={animal} canWrite={isDataEntry} onChanged={loadReproductiveSummary} />
-            </TabsContent>
-            <TabsContent value="bcs" className="pt-4">
-              <BCSTab animalId={animal.id} records={bcs} loading={loading.bcs} canWrite={isDataEntry} onChanged={afterBcsChange} />
-            </TabsContent>
-            <TabsContent value="notes" className="pt-4">
-              <NotesTab
-                animalId={animal.id} notes={notes} loading={loading.notes} canWrite={isDataEntry}
-                isAdmin={isAdmin} onChanged={afterNoteChange} onAddNote={() => setNoteDialog(true)}
-              />
-            </TabsContent>
-            <TabsContent value="movements" className="pt-4">
-              <MovementHistoryTab items={locHistory} loading={loading.locHistory} />
+              <TimelineViews animalId={id} items={timeline} loading={loading.timeline} canWrite={isDataEntry} onAddNote={() => setNoteDialog(true)} />
             </TabsContent>
           </Tabs>
         </div>

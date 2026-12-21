@@ -172,6 +172,9 @@ export const searchAnimals = (params) => api.get('/animals', { params });
 export const getAnimalDetail = (id) => api.get(`/animals/${id}`);
 export const getAnimalTimeline = (id) => api.get(`/animals/${id}/timeline`);
 export const getAnimalReproductiveHistory = (id) => api.get(`/animals/${id}/reproductive-history`);
+// Family tab (decision 0015); setAnimalDam is admin-only on the backend.
+export const getAnimalFamily = (id) => api.get(`/animals/${id}/family`);
+export const setAnimalDam = (id, data) => api.post(`/animals/${id}/dam`, data);
 export const getAnimalPhotos = (id) => api.get(`/animals/${id}/photos`);
 export const uploadAnimalPhoto = (id, formData) =>
   api.post(`/animals/${id}/photos`, formData, {

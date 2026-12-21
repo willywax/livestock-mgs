@@ -236,9 +236,14 @@ New enums: `ServiceType {natural, ai}`, `PDResult {pregnant, open, repeat}`, `Re
 
 ## reproductive_cycle_changes / ReproductiveCycleChange (new table 2026-12-21, created by `create_all`; also migrations/add_cycle_outcome.sql)
 - `id: Integer ! [PK; IX]`; `cycle_id: Integer ! [IX]` (no FK, so the history outlives a cycle removed by a reverted abortion); `animal_id: Integer ? [IX]`.
-- `changed_by: Integer ? [FK users.id]` (NULL for reverts done by a daily-log edit/delete); `changed_at: DateTime(timezone=True) !`.
-- `source: String(30) !`: `bulk`, `csv`, `daily_log`, `reproductive_event`, `revert`; `source_ref: String(50) ?` (`event:<id>` for a daily-log abortion, `repro_event:<id>`).
+- `changed_by: Integer ? [FK users.id]` (always set by the code since 2026-12-22; jobs use the inactive `system` user); `changed_at: DateTime(timezone=True) !`.
+- `source: String(30) !`: `bulk`, `csv`, `daily_log`, `reproductive_event`, `revert`, `BACKFILL` (scripts/backfill_abortions.py); `source_ref: String(50) ?` (`event:<id>` for a daily-log abortion, `repro_event:<id>`).
 - `before`, `after: JSON ?` (status, closed_result, actual_calving_date, calving_outcome, abortion_stage, calf_animal_id, calf_sex, birth_farm_id, offspring, notes; enum names). `before` NULL = the change created the cycle; `after` NULL = it removed it. `note: Text ?`.
+
+## animal_dam_changes / AnimalDamChange (new table 2026-12-21, created by `create_all`; also migrations/add_animal_dam_changes.sql; decision 0015)
+- `id: Integer ! [PK; IX]`; `animal_id: Integer ! [FK animals.id; IX]`; `old_dam_id`, `new_dam_id: Integer ?` (no FK).
+- `old_mother_tag`, `new_mother_tag: String(100) ?`; `age_checked: Boolean !` (False = a birth date was unknown, so the gestation-gap check did not run); `note: Text ?`.
+- `changed_by: Integer ! [FK users.id]`; `changed_at: DateTime(timezone=True) !`. Written only by `POST /api/animals/{id}/dam` (admin). Append-only.
 
 ## bcs_records / BCSRecord
 - `id: Integer ! [PK; IX]`; `animal_id: Integer ! [FK animals.id; IX]`; `score_date: Date !`; `bcs: Numeric(3,1) !`; `scored_by: String(255) ?`; `notes: Text ?`.
