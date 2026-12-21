@@ -155,6 +155,12 @@ export const getReproductiveCycles = (params) => api.get('/reproductive-cycles',
 export const getReproductiveCycle = (id) => api.get(`/reproductive-cycles/${id}`);
 export const createReproductiveCycle = (data) => api.post('/reproductive-cycles', data);
 export const updateReproductiveCycle = (id, data) => api.put(`/reproductive-cycles/${id}`, data);
+// Cycle results: close old cycles (admin) and change history
+export const getCycleCloseCandidates = (params) => api.get('/cycle-outcomes/candidates', { params });
+export const applyCycleOutcomes = (data) => api.post('/cycle-outcomes/apply', data);
+export const previewCycleOutcomesCsv = (formData, params) =>
+  api.post('/cycle-outcomes/csv-preview', formData, { params, headers: { 'Content-Type': 'multipart/form-data' } });
+export const getCycleChanges = (id) => api.get(`/reproductive-cycles/${id}/changes`);
 export const getBullAssignments = (params) => api.get('/bull-assignments', { params });
 export const createBullAssignment = (data) => api.post('/bull-assignments', data);
 export const updateBullAssignment = (id, data) => api.put(`/bull-assignments/${id}`, data);

@@ -15,7 +15,7 @@ Configure `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `REACT_APP_BACKEND_URL` 
 | Backend install | `python -m pip install -r requirements.txt` (backend) | not verified |
 | Frontend install/run | `yarn install --frozen-lockfile`; `npm start` (frontend) | not verified |
 | Frontend build (+ESLint) | `npm run build` (frontend) | works (2026-11-08, compiled; warnings not reviewed). Overwrites ignored `frontend/build/` |
-| Frontend tests | `npm test -- --watchAll=false` (frontend) | no test files exist |
+| Frontend tests | `npm test -- --watchAll=false` (frontend) | works (2026-12-21): 10 suites, 45 tests (jest via craco) |
 | Migrations | none. See Schema safety | n/a |
 | Calving backfill | `python -m scripts.backfill_calvings --dry-run`, then without the flag (backend) | not run on any database; owner runs it against the test DB first (decision 0013). Writes data in one transaction |
 | Deploy | `gcloud ...` in README_DEPLOY_GCP.md, frontend/cloudbuild.yaml | not verified; only via `/release`, only when asked |

@@ -67,6 +67,11 @@ async def apply_additive_ddl() -> None:
         await conn.execute(text(
             "ALTER TABLE reproductive_cycles ADD COLUMN IF NOT EXISTS source VARCHAR(20)"
         ))
+        # Explicit OPEN/UNKNOWN close; reproductive_cycle_changes itself comes from create_all()
+        # (migrations/add_cycle_outcome.sql).
+        await conn.execute(text(
+            "ALTER TABLE reproductive_cycles ADD COLUMN IF NOT EXISTS closed_result VARCHAR(20)"
+        ))
         # create_all() does not add indexes to existing tables.
         await conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_animals_registry_tag_id ON animals (registry_tag_id)"

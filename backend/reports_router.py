@@ -354,9 +354,11 @@ def _effective_status(r, today: date):
     animal_status = {"pregnant": "PREGNANT", "open": "OPEN"}.get(animal_value)
     animal_day = max([d for d in (r.last_pd_date, r.last_calving_date) if d], default=None)
     cycle_day = _as_date(r.cycle_updated_at)
-    if r.cycle_status is not None and (animal_status is None or animal_day is None or (
+    # A cycle closed as UNKNOWN (lost track) says nothing about her status: use the animal record.
+    cycle_status = None if getattr(r, "cycle_closed_result", None) == "UNKNOWN" else r.cycle_status
+    if cycle_status is not None and (animal_status is None or animal_day is None or (
             cycle_day is not None and cycle_day >= animal_day)):
-        status, source = r.cycle_status.name, "cycle"
+        status, source = cycle_status.name, "cycle"
     elif animal_status is not None:
         status, source = animal_status, "animal"
     else:
@@ -402,7 +404,7 @@ async def reproductive_status_report(
         select(
             rc.animal_id.label("animal_id"), rc.calving_interval_days.label("calving_interval_days"),
             rc.status.label("status"), rc.expected_calving_date.label("expected_calving_date"),
-            rc.actual_calving_date.label("actual_calving_date"),
+            rc.actual_calving_date.label("actual_calving_date"), rc.closed_result.label("closed_result"),
             func.coalesce(rc.updated_at, rc.created_at).label("changed_at"),
             func.row_number().over(
                 partition_by=rc.animal_id,
@@ -417,7 +419,7 @@ async def reproductive_status_report(
             Location.name.label("location_name"),
             latest.c.calving_interval_days, latest.c.status.label("cycle_status"),
             latest.c.expected_calving_date, latest.c.actual_calving_date.label("cycle_calving_date"),
-            latest.c.changed_at.label("cycle_updated_at"),
+            latest.c.changed_at.label("cycle_updated_at"), latest.c.closed_result.label("cycle_closed_result"),
         )
         .select_from(Animal)
         .outerjoin(latest, and_(latest.c.animal_id == Animal.id, latest.c.rn == 1))

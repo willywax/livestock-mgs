@@ -35,6 +35,11 @@ The board covers active registered females, with overlapping categories rather t
 - First calving only fires for a female whose current category is the rule's source (Mitamba) and who has no earlier `first_calving` transition.
 - UI: Animals > Transition Queue (`/animals/transitions`, admin and data entry) lists due animals per rule with a farm/species filter; selecting rows and confirming calls the bulk-confirm route. Thresholds are edited by an admin in Settings > Category Transition Rules. An animal's profile shows its last category changes under "Category history".
 
+## Cycle results (2026-12-21, decision 0014)
+- Every reproductive cycle has one result: Calved (date, live / stillbirth / assisted), Aborted (date, stage), Open (not pregnant or PD error), Unknown (lost track) or In progress. An in-progress cycle past its expected date is overdue.
+- A daily-log abortion (dam = mother tag, or the animal tag when there is no mother tag) and a Reproduction-page abortion close the dam's newest cycle without a result as Aborted on that date; with no such cycle a new Aborted cycle is created. A birth closes the same cycle (one shared lookup). Deleting or editing the daily-log abortion undoes its close unless the cycle was changed since.
+- Admins close old cycles in bulk or from a CSV on Breeding -> "Close old cycles". Every change records who, when, and the values before and after.
+
 ## Calvings and calving rate (2026-12-20, decision 0013)
 - A calving is one `reproductive_cycles` row with an actual calving date. Same dam, births within 2 days = one calving (twins); a twin count is the number of calvings with two or more offspring.
 - Cows calved = distinct dams. Born = offspring of those calvings (live + stillbirths); a calving recorded without offspring counts as one.

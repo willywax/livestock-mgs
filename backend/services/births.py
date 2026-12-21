@@ -9,6 +9,7 @@ from models import (Animal, AnimalAcquisitionType, AnimalIdentifier, AnimalIdent
                     AnimalSex, AnimalStatus, CalvingOutcome, Category, EventAnimalLink,
                     Location, ReproductiveCycle, ReproductiveCycleStatus, SpeciesType)
 from services.animal_sync import _generate_temp_tag
+from services.cycle_outcome import find_open_cycle
 from services.tag_search import normalize_tag, normalized_tag_sql, tag_match
 
 TEMP_TAG_MAX_DAYS = int(os.environ.get("TEMP_TAG_MAX_DAYS", "45"))
@@ -108,9 +109,8 @@ async def save_birth(db, *, dam_tag, species, location_id, birth_date, offspring
                 invalid('A birth is already recorded for this dam on this date. Edit that birth to add a twin.')
             rows = list(cycle.offspring) + rows
         if cycle is None:
-            cycle = await db.scalar(select(ReproductiveCycle).where(
-                ReproductiveCycle.animal_id == dam.id, ReproductiveCycle.actual_calving_date.is_(None)
-            ).order_by(ReproductiveCycle.cycle_number.desc()).limit(1))
+            # Shared with abortion closes (services/cycle_outcome.py): newest cycle without a result.
+            cycle = await find_open_cycle(db, dam.id)
         if cycle is None:
             number = await db.scalar(select(func.max(ReproductiveCycle.cycle_number)).where(ReproductiveCycle.animal_id == dam.id))
             cycle = ReproductiveCycle(animal_id=dam.id, cycle_number=(number or 0) + 1, created_by=user_id)

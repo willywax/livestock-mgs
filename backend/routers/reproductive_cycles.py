@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from services.common import GESTATION_DAYS, _ANY_ROLE, _CYCLE_LOAD, _require_animal, _to_decimal
 from services.births import save_birth, invalid
 from services.reproduction import _sync_cycle_calving_status
+from services.cycle_outcome import cycle_result, is_overdue, today_eat
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -30,6 +31,11 @@ def _cycle_response(c: ReproductiveCycle) -> ReproductiveCycleResponse:
     resp.location_name = c.animal.location.name if c.animal and c.animal.location else None
     ba = c.bull_assignment
     resp.bull_tag_number = ba.bull.tag_number if ba and ba.bull else None
+    species = c.animal.species if c.animal else None
+    resp.result = cycle_result(c)
+    resp.overdue = is_overdue(c, species, today_eat())
+    live = [r for r in (c.offspring or []) if r.get("outcome") == "LIVE" and r.get("tag")]
+    resp.calf_tag_number = live[0]["tag"] if live else (c.calf.tag_number if c.calf else None)
     return resp
 
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { addDays, differenceInCalendarDays, format, startOfDay } from 'date-fns';
 import DateRangePicker, { yearToDateRange } from '../components/DateRangePicker';
 import { toast } from 'sonner';
@@ -425,7 +426,13 @@ function Reproduction() {
               {locations.map((l) => <SelectItem key={l.id} value={String(l.id)}>{l.name}</SelectItem>)}
             </SelectContent>
           </Select>
-          <DateRangePicker value={range} onChange={setRange} />          {isDataEntry && (
+          <DateRangePicker value={range} onChange={setRange} />
+          {isAdmin && (
+            <Button asChild variant="outline" data-testid="close-old-cycles-btn">
+              <Link to="/reproduction/close-cycles">Close old cycles</Link>
+            </Button>
+          )}
+          {isDataEntry && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button className="gap-2" data-testid="log-event-btn"><Plus className="h-4 w-4" />Log event</Button>

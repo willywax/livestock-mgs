@@ -52,6 +52,7 @@ from models.health import (  # noqa: F401
 from models.reproduction import (  # noqa: F401
     BullAssignment,
     ReproductiveCycle,
+    ReproductiveCycleChange,
     BCSRecord,
     ReproductiveEvent,
 )

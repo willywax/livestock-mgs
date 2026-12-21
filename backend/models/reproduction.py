@@ -56,6 +56,9 @@ class ReproductiveCycle(Base):
     status = Column(SQLEnum(ReproductiveCycleStatus), default=ReproductiveCycleStatus.OPEN, nullable=False)
     # Who created the row when not the API: 'BACKFILL' (scripts/backfill_calvings.py); NULL = API/UI.
     source = Column(String(20), nullable=True)
+    # Explicit close without a birth or abortion: 'OPEN' (not pregnant / PD error) or 'UNKNOWN'
+    # (lost track). NULL otherwise; see services/cycle_outcome.py cycle_result().
+    closed_result = Column(String(20), nullable=True)
     notes = Column(Text, nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -66,6 +69,25 @@ class ReproductiveCycle(Base):
     calf = relationship("Animal", foreign_keys=[calf_animal_id])
 
     __table_args__ = (UniqueConstraint('animal_id', 'cycle_number', name='uq_repro_cycle'),)
+
+
+class ReproductiveCycleChange(Base):
+    """Audit row for a cycle result change: who, when, where from, before/after field values.
+
+    cycle_id has no foreign key so the history outlives a cycle removed by a reverted abortion.
+    """
+    __tablename__ = "reproductive_cycle_changes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    cycle_id = Column(Integer, nullable=False, index=True)
+    animal_id = Column(Integer, nullable=True, index=True)
+    changed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    changed_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    source = Column(String(30), nullable=False)       # bulk | csv | daily_log | reproductive_event
+    source_ref = Column(String(50), nullable=True)    # e.g. 'event:12' for a daily-log abortion
+    before = Column(JSON, nullable=True)              # NULL = the change created the cycle
+    after = Column(JSON, nullable=True)               # NULL = the change removed the cycle
+    note = Column(Text, nullable=True)
 
 
 class BCSRecord(Base):

@@ -101,9 +101,14 @@ class ReproductiveCycleResponse(BaseModel):
     calving_interval_days: Optional[int]
     days_to_service: Optional[int]
     status: ReproductiveCycleStatus
+    closed_result: Optional[str] = None
     notes: Optional[str]
     created_at: datetime
     updated_at: Optional[datetime] = None
+    # Derived (services/cycle_outcome.py): CALVED | ABORTED | OPEN | UNKNOWN | IN_PROGRESS
+    result: Optional[str] = None
+    overdue: bool = False
+    calf_tag_number: Optional[str] = None
     animal_tag_number: Optional[str] = None
     location_name: Optional[str] = None
     bull_tag_number: Optional[str] = None
@@ -267,3 +272,34 @@ class ReproductiveStatusBoardResponse(BaseModel):
     repeat_breeders: StatusBoardBucket
     unknown_status: StatusBoardBucket
     needs_attention: StatusBoardBucket
+
+
+# ==================== CYCLE OUTCOMES (bulk close) ====================
+class CycleOutcomeItem(BaseModel):
+    cycle_id: int
+    result: Literal["CALVED", "ABORTED", "OPEN", "UNKNOWN"]
+    event_date: Optional[date] = None
+    outcome: Optional[Literal["LIVE_CALF", "STILLBIRTH", "ASSISTED_LIVE", "ASSISTED_DEAD"]] = None
+    abortion_stage: Optional[AbortionStage] = None
+    calf_tag: Optional[str] = Field(default=None, max_length=100)
+    calf_temp: bool = False
+    calf_sex: Optional[Literal["male", "female"]] = None
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+class CycleOutcomeApply(BaseModel):
+    source: Literal["bulk", "csv"] = "bulk"
+    items: List[CycleOutcomeItem] = Field(min_length=1, max_length=2000)
+
+class CycleChangeResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    cycle_id: int
+    animal_id: Optional[int] = None
+    changed_by: Optional[int] = None
+    changed_by_name: Optional[str] = None
+    changed_at: datetime
+    source: str
+    source_ref: Optional[str] = None
+    before: Optional[dict] = None
+    after: Optional[dict] = None
+    note: Optional[str] = None

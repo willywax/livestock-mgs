@@ -38,4 +38,5 @@ async def _require_location(db: AsyncSession, location_id: int) -> None:
 _CYCLE_LOAD = (
     selectinload(ReproductiveCycle.animal).selectinload(Animal.location),
     selectinload(ReproductiveCycle.bull_assignment).selectinload(BullAssignment.bull),
+    selectinload(ReproductiveCycle.calf),
 )

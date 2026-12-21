@@ -10,7 +10,7 @@ from routers import (
     bull_assignments, daily_logs, dashboard, farm_health, imports, locations, mortality,
     opening_balances, pd_import, reconciliation, reference_data, reports, reproduction_analytics,
     reproductive_cycles, reproductive_events, sales, status_board, stock_levels, system,
-    transitions, vaccine_types, births,
+    transitions, vaccine_types, births, cycle_outcomes,
 )
 
 ROUTERS = [
@@ -30,6 +30,7 @@ ROUTERS = [
     farm_health.router,
     vaccine_types.router,
     bull_assignments.router,
+    cycle_outcomes.router,
     reproductive_cycles.router,
     bcs_records.router,
     animal_photos.router,

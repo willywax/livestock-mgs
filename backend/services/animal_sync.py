@@ -271,6 +271,11 @@ async def _sync_daily_links(db, event, log, user, warnings):
         link.reproductive_payload = dict(type=event.event_type.value, date=log.log_date.isoformat(),
             result=event.pd_result, months=event.months_pregnant, only_open=True, clear_calving=True)
         affected.add(animal.id)
+        if event.event_type == EventType.ABORTION:
+            # Close the dam's open cycle (the replay below sets her status, so no status sync here).
+            from services.cycle_outcome import close_aborted
+            await close_aborted(db, animal, log.log_date, event.abortion_stage, user_id=user.id,
+                                source='daily_log', source_ref=f'event:{event.id}')
         if event.event_type == EventType.BIRTH and animal.id not in transitioned:
             transitioned.add(animal.id)
             try:
@@ -298,6 +303,9 @@ async def _sync_daily_links(db, event, log, user, warnings):
 
 
 async def _remove_daily_reproduction(db, event_id, warnings):
+    from services.cycle_outcome import revert_source
+    # Undo cycles closed by this daily-log abortion unless edited since (re-sync closes them again).
+    await revert_source(db, f'event:{event_id}')
     links = (await db.execute(select(EventAnimalLink).where(EventAnimalLink.event_id == event_id))).scalars().all()
     affected = {link.animal_id for link in links if link.reproductive_payload}
     for link in links:

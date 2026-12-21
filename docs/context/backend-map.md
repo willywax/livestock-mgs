@@ -39,8 +39,9 @@ backend/
 | `routers/reference_data.py` | 114 | 5 | Categories, diseases |
 | `routers/reports.py` | 729 | 4 | `/reports/daily`, `/range`, `/analytics` (about 500 lines), `/detailed` |
 | `routers/reproduction_analytics.py` | 196 | 1 | `/analytics/reproduction` |
-| `routers/reproductive_cycles.py` | 255 | 6 | Cycles, `/animals/{id}/reproductive-history`, `_sync_lifetime_calvings` |
-| `routers/reproductive_events.py` | 109 | 4 | Standalone reproductive events/summary, `/admin/tasks/sync-reproductive-status` |
+| `routers/reproductive_cycles.py` | 307 | 6 | Cycles (with derived `result`/`overdue`), `/animals/{id}/reproductive-history`, `_sync_lifetime_calvings` |
+| `routers/cycle_outcomes.py` | 90 | 4 | `/cycle-outcomes/candidates`, `/apply`, `/csv-preview` (admin), `/reproductive-cycles/{id}/changes` |
+| `routers/reproductive_events.py` | 122 | 4 | Standalone reproductive events/summary (ABORTION closes the open cycle), `/admin/tasks/sync-reproductive-status` |
 | `routers/sales.py` | 230 | 9 | Customers, sale details, `/reports/sales` |
 | `routers/status_board.py` | 107 | 1 | `/reproduction/status-board` |
 | `routers/stock_levels.py` | 62 | 2 | `/stock-levels`, `/stock-levels/recompute` |
@@ -57,6 +58,7 @@ backend/
 | `services/transitions.py` | 286 | Seed rules, build queue, `_confirm_category_transition`, age helpers |
 | `services/reproduction.py` | 44 | `_apply_reproductive_status`, `_sync_cycle_calving_status` |
 | `services/calving.py` | 344 | `load_calvings`, `summarize`, `breeding_females`, `recompute_dams`, `backfill_calvings` (single calving source, decision 0013) |
+| `services/cycle_outcome.py` | 468 | `cycle_result`, `is_overdue`, `find_open_cycle` (shared by births and abortions), `close_aborted`, `revert_source`, `apply_result`, `close_candidates`, `preview_csv`, change log (decision 0014) |
 | `services/dam_resolution.py` | 109 | `_females_by_tag`, `_pick_dam` (moved from reports_router), `resolve_mother_tags`, `resolve_birth_event_dams` |
 | `services/mortality.py` | 14 | `_validate_death_cause` |
 | `services/common.py` | 41 | `_ANY_ROLE`, gestation/breeding constants, `_require_animal`, `_require_location`, `_CYCLE_LOAD` |
@@ -97,6 +99,7 @@ backend/
 | Register sync from events | `services/animal_sync.py` (+ `tests/test_sync.py`) |
 | Category transitions | `services/transitions.py`, `routers/transitions.py` |
 | Reproduction | `routers/reproductive_*.py`, `routers/bull_assignments.py`, `routers/bcs_records.py`, `services/reproduction.py`, `reports_router.py` |
+| Cycle results / close old cycles | `services/cycle_outcome.py`, `routers/cycle_outcomes.py`, hooks in `services/animal_sync.py` (`_sync_daily_links`, `_remove_daily_reproduction`), `routers/reproductive_events.py`, `services/births.py`; frontend `pages/CloseCycles.jsx`, `components/CycleResult.jsx` (+ `tests/test_cycle_outcome.py`) |
 | Calving report / rate / backfill | `reports_router.py` (`/calving`), `services/calving.py`, `services/dam_resolution.py`, `scripts/backfill_calvings.py` (+ `tests/test_calving.py`) |
 | Reports / dashboard | `routers/reports.py`, `routers/dashboard.py`, `services/stock_snapshot.py` |
 | Startup DDL / seeds | `bootstrap.py`, `services/seed.py`, `seed_data.py` |

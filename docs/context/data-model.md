@@ -230,8 +230,15 @@ New enums: `ServiceType {natural, ai}`, `PDResult {pregnant, open, repeat}`, `Re
 - `bcs_at_service`, `bcs_at_calving: Numeric(3,1) ?` (API validates 1.0-5.0).
 - `calving_interval_days`, `days_to_service: Integer ?` (computed on save from the previous cycle that has an `actual_calving_date`).
 - `source: String(20) ?` (added 2026-12-20 via startup `ADD COLUMN IF NOT EXISTS` and migrations/add_cycle_source.sql): `BACKFILL` when created by scripts/backfill_calvings.py; NULL for API/UI rows. Read by `/api/reports/calving`. The backfill also writes `animals.dam_id`, `animals.birth_date` (only when NULL), `animals.birth_cycle_id`, `calf_animal_id` (only when NULL) and the dam totals (decision 0013).
+- `closed_result: String(20) ?` (added 2026-12-21 via startup `ADD COLUMN IF NOT EXISTS` and migrations/add_cycle_outcome.sql): `OPEN` (not pregnant / PD error) or `UNKNOWN` (lost track) when a cycle is closed on the "Close old cycles" screen; status is then set to OPEN. NULL otherwise. The derived result (`services/cycle_outcome.py` `cycle_result`) is ABORTED, CALVED, `closed_result`, OPEN for PD open, else IN_PROGRESS (decision 0014).
 - `status: SQLEnum(ReproductiveCycleStatus) ! [default OPEN]`; `notes: Text ?`; `created_by: Integer ? [FK users.id]`; `created_at`, `updated_at: DateTime(timezone=True)`.
 - Constraint: `uq_repro_cycle (animal_id, cycle_number)`. Relationships: `animal`, `bull_assignment`, `calf`.
+
+## reproductive_cycle_changes / ReproductiveCycleChange (new table 2026-12-21, created by `create_all`; also migrations/add_cycle_outcome.sql)
+- `id: Integer ! [PK; IX]`; `cycle_id: Integer ! [IX]` (no FK, so the history outlives a cycle removed by a reverted abortion); `animal_id: Integer ? [IX]`.
+- `changed_by: Integer ? [FK users.id]` (NULL for reverts done by a daily-log edit/delete); `changed_at: DateTime(timezone=True) !`.
+- `source: String(30) !`: `bulk`, `csv`, `daily_log`, `reproductive_event`, `revert`; `source_ref: String(50) ?` (`event:<id>` for a daily-log abortion, `repro_event:<id>`).
+- `before`, `after: JSON ?` (status, closed_result, actual_calving_date, calving_outcome, abortion_stage, calf_animal_id, calf_sex, birth_farm_id, offspring, notes; enum names). `before` NULL = the change created the cycle; `after` NULL = it removed it. `note: Text ?`.
 
 ## bcs_records / BCSRecord
 - `id: Integer ! [PK; IX]`; `animal_id: Integer ! [FK animals.id; IX]`; `score_date: Date !`; `bcs: Numeric(3,1) !`; `scored_by: String(255) ?`; `notes: Text ?`.

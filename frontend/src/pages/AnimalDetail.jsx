@@ -28,6 +28,7 @@ import { Textarea } from '../components/ui/textarea';
 import { Skeleton } from '../components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import CycleResult from '../components/CycleResult';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
@@ -824,7 +825,7 @@ function CycleCard({ cycle, terms, species, isLatest, canWrite, onAction }) {
                 Cycle {cycle.cycle_number}
               </Button>
             </CollapsibleTrigger>
-            <Badge className={CYCLE_STATUS_BADGE[cycle.status]}>{cycle.status}</Badge>
+            <CycleResult cycle={cycle} />
           </div>
           <CollapsibleContent className="pt-3 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">

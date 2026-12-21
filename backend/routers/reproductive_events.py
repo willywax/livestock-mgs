@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.common import BREEDING_AGE_MONTHS, REPEAT_BREEDER_THRESHOLD, _ANY_ROLE
 from services.births import save_birth
+from services.cycle_outcome import close_aborted
 from services.reproduction import _apply_reproductive_status
 from services.transitions import _maybe_first_calving_transition
 
@@ -57,6 +58,9 @@ async def create_reproductive_event(
     await db.flush()
     if event.event_type != ReproductiveEventType.CALVING:
         await _apply_reproductive_status(db, animal_id, event)
+    if event.event_type == ReproductiveEventType.ABORTION:
+        await close_aborted(db, animal, event.event_date, event.abortion_stage, user_id=current_user.id,
+                            source='reproductive_event', source_ref=f'repro_event:{event.id}')
     await db.commit()
     await db.refresh(event)
     return ReproductiveEventResponse.model_validate(event)

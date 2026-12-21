@@ -39,5 +39,8 @@ SQLite backend suite: 228 passed; frontend: 26 passed. Production build passes.
 Production SQL migrations and GCP deployment completed for `9e88f27`; optional
 historical-link backfill remains available. See DAILY_REPRODUCTIVE_SYNC.md.
 
+## Cycle results (2026-12-21, branch `feat/cycle-outcome`)
+Done: one derived result per cycle with badges on the animal Breeding tab, daily-log and Reproduction-page abortions close the open cycle, admin "Close old cycles" screen with bulk and CSV closes, change log table (decision 0014). Open: run the diagnosis queries and apply migrations/add_cycle_outcome.sql on the test DB (owner); browser check of the screen; show the change history in the UI (endpoint exists); decide whether old daily-log abortions should be applied to old cycles automatically.
+
 ## Calving report single source (2026-12-20, branch `feat/calving`)
 Done: backfill script, cycles-only `GET /api/reports/calving` with calves per calving, calving rate with last-year comparison, Reports page presets, dam links and CSV/Excel export (decision 0013). Open: run the backfill dry run on the test DB, then production (owner); decide whether calf-less historical calvings (count-only BIRTH events, standalone CALVING events) should become cycles; browser check of the Calving Report.

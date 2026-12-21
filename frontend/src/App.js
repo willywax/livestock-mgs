@@ -21,6 +21,7 @@ import Animals from "./pages/Animals";
 import TransitionQueue from "./pages/TransitionQueue";
 import FarmHealth from "./pages/FarmHealth";
 import Reproduction from "./pages/Reproduction";
+import CloseCycles from './pages/CloseCycles';
 import AnimalDetail from "./pages/AnimalDetail";
 import RepeatBreeders from "./pages/RepeatBreeders";
 
@@ -231,6 +232,7 @@ function AppRoutes() {
       <Route path="/reports/mortality" element={<ProtectedRoute><MortalityDashboard /></ProtectedRoute>} />
 
       <Route path="/reproduction/status" element={<ProtectedRoute><ReproductiveStatusBoard /></ProtectedRoute>} />
+      <Route path="/reproduction/close-cycles" element={<ProtectedRoute allowedRoles={["admin"]}><CloseCycles /></ProtectedRoute>} />
       <Route path="/repeat-breeders" element={<Navigate to="/animals/repeat-breeders" replace />} />
       <Route path="/mortality" element={<Navigate to="/reports/mortality" replace />} />
       <Route path="/users" element={<Navigate to="/admin/users" replace />} />
