@@ -15,14 +15,17 @@ from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from models import Animal, AnimalStatus, Category, DailyLog, DeathCause, Event, EventAnimalLink, EventType, Location, MortalityTarget, SpeciesType
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.herd_opening import STOCK_EVENT_COLUMNS, OpeningResult, load_herd_openings, transition_moves
-from services.stock import event_stock_adjustments
 
 ACQUISITIONS = (EventType.BIRTH, EventType.BOUGHT, EventType.GIFT_IN)
 CATEGORY_MOVES = (EventType.CATEGORY_CHANGE, EventType.WEANING)
+# Event types for which services.stock.event_stock_adjustments returns a positive delta for a positive count.
+INFLOW_TYPES = ACQUISITIONS + CATEGORY_MOVES + (EventType.TRANSFER,)
+# Outflow types add stock only with a negative count (counts are not validated, KNOWN_ISSUES K07).
+NEGATIVE_INFLOW_TYPES = (EventType.SOLD, EventType.MISSING, EventType.GIFT_OUT)
 UNKNOWN_CAUSE = "Unknown"
 CALF_AGE_MONTHS = 7
 INSIGHT_MIN_DEATHS = 5
@@ -83,6 +86,42 @@ def poisson_p(observed: int, expected: float) -> Tuple[str, float]:
     return "same", 1.0
 
 
+# ---------- Per-event inflows ----------
+
+def positive_deltas(event, log_location_id):
+    """The positive entries of services.stock.event_stock_adjustments(event, log_location_id), without the
+    general function's overhead (this runs for every event of two years per report). Kept equal to it
+    by tests/test_mortality_analytics.py::test_positive_deltas_match_event_stock_adjustments."""
+    if not event.is_stock_event:
+        return ()
+    kind = event.event_type
+    if kind == EventType.BIRTH and event.offspring:
+        return [(log_location_id, event.species, row['category_id'], 1)
+                for row in event.offspring if row['outcome'] == 'LIVE']
+    count = event.count
+    if kind == EventType.TRANSFER:
+        if not event.category_id:
+            return ()
+        out = []
+        if event.from_location_id and -count > 0:
+            out.append((event.from_location_id, event.species, event.category_id, -count))
+        if event.to_location_id and count > 0:
+            out.append((event.to_location_id, event.species, event.category_id, count))
+        return out
+    if kind in CATEGORY_MOVES:
+        out = []
+        if event.from_category_id and -count > 0:
+            out.append((log_location_id, event.species, event.from_category_id, -count))
+        if event.to_category_id and count > 0:
+            out.append((log_location_id, event.species, event.to_category_id, count))
+        return out
+    if kind in ACQUISITIONS:
+        return [(log_location_id, event.species, event.category_id, count)] if event.category_id and count > 0 else ()
+    if kind in (EventType.DEATH, EventType.SOLD, EventType.MISSING, EventType.GIFT_OUT):
+        return [(log_location_id, event.species, event.category_id, -count)] if event.category_id and -count > 0 else ()
+    return ()
+
+
 # ---------- One year of data ----------
 
 @dataclass
@@ -103,10 +142,13 @@ class YearData:
 
 
 async def load_year(db: AsyncSession, year: int, as_of: date, location_id: Optional[int],
-                    species: Optional[SpeciesType], opening: OpeningResult) -> YearData:
-    """Opening, inflows up to as_of, and every death of the calendar year (for the cumulative line). Read-only."""
+                    species: Optional[SpeciesType], opening: OpeningResult,
+                    deaths_until: Optional[date] = None) -> YearData:
+    """Opening, inflows up to as_of, and deaths up to `deaths_until` (default 31 Dec: last year's full
+    cumulative line). Read-only."""
     data = YearData(year=year, as_of=as_of)
-    jan1, dec31 = date(year, 1, 1), date(year, 12, 31)
+    jan1 = date(year, 1, 1)
+    deaths_until = deaths_until or date(year, 12, 31)
 
     def in_scope(loc, sp):
         return (location_id is None or loc == location_id) and (species is None or sp == species)
@@ -118,35 +160,49 @@ async def load_year(db: AsyncSession, year: int, as_of: date, location_id: Optio
             if head:
                 data.opening_sources.add(source)
 
-    def add(bucket, key, n):
-        bucket[key] = bucket.get(key, 0) + n
-
+    # Only deaths and the event types that can add head, filtered in SQL; executed on the connection
+    # (no ORM result processing). Python still applies the exact scope rules below.
     query = (select(*STOCK_EVENT_COLUMNS, DailyLog.log_date, DailyLog.location_id.label("log_location_id"),
                     DeathCause.name.label("cause_name"))
              .join(DailyLog, Event.daily_log_id == DailyLog.id)
              .outerjoin(DeathCause, Event.cause_of_death_id == DeathCause.id)
-             .where(DailyLog.log_date >= jan1, DailyLog.log_date <= dec31)
+             .where(DailyLog.log_date >= jan1, DailyLog.log_date <= min(max(deaths_until, as_of), date(year, 12, 31)))
+             .where(or_(and_(Event.event_type == EventType.DEATH, DailyLog.log_date <= deaths_until),
+                        and_(or_(Event.event_type.in_(INFLOW_TYPES),
+                                 and_(Event.event_type.in_(NEGATIVE_INFLOW_TYPES), Event.count < 0)),
+                             DailyLog.log_date <= as_of)))
              .order_by(DailyLog.log_date, Event.id))
     if species is not None:
         query = query.where(Event.species == species)
-    for row in (await db.execute(query)).all():
-        event, day, log_loc, cause = row, row.log_date, row.log_location_id, row.cause_name
-        if event.event_type == EventType.DEATH:
-            if in_scope(log_loc, event.species):
-                data.deaths.append((day, log_loc, event.species, event.category_id, event.count or 0, cause or UNKNOWN_CAUSE))
+    if location_id is not None:
+        query = query.where(or_(DailyLog.location_id == location_id, Event.from_location_id == location_id,
+                                Event.to_location_id == location_id))
+    cat_inflow, farm_inflow, internal = data.cat_inflow, data.farm_inflow, data.internal_transfers
+    deaths = data.deaths
+    death_type, transfer_type = EventType.DEATH, EventType.TRANSFER
+    for row in (await (await db.connection()).execute(query)).all():
+        kind, log_loc = row.event_type, row.log_location_id
+        if kind == death_type:
+            if in_scope(log_loc, row.species):
+                deaths.append((row.log_date, log_loc, row.species, row.category_id, row.count or 0,
+                               row.cause_name or UNKNOWN_CAUSE))
             continue
-        if day > as_of:
-            continue
-        for loc, sp, cat, delta in event_stock_adjustments(event, log_loc):
-            if delta <= 0 or not in_scope(loc, sp):
+        for loc, sp, cat, delta in positive_deltas(row, log_loc):
+            if not in_scope(loc, sp):
                 continue
-            add(data.cat_inflow, (loc, sp, cat), delta)
-            if event.event_type in ACQUISITIONS:
-                add(data.farm_inflow, (loc, sp), delta)
-            elif event.event_type == EventType.TRANSFER:
-                add(data.farm_inflow, (loc, sp), delta)
-                if event.from_location_id is not None and in_scope(event.from_location_id, sp):
-                    add(data.internal_transfers, (sp, cat), delta)
+            key = (loc, sp, cat)
+            cat_inflow[key] = cat_inflow.get(key, 0) + delta
+            if kind in ACQUISITIONS:
+                farm_key = (loc, sp)
+                farm_inflow[farm_key] = farm_inflow.get(farm_key, 0) + delta
+            elif kind == transfer_type:
+                farm_key = (loc, sp)
+                farm_inflow[farm_key] = farm_inflow.get(farm_key, 0) + delta
+                if row.from_location_id is not None and in_scope(row.from_location_id, sp):
+                    internal[(sp, cat)] = internal.get((sp, cat), 0) + delta
+
+    def add(bucket, key, n):
+        bucket[key] = bucket.get(key, 0) + n
 
     for day, loc, sp, _from_cat, to_cat in await transition_moves(db, jan1, as_of):
         if in_scope(loc, sp):
@@ -219,10 +275,12 @@ def cat_key(category_id):
 
 async def calf_loss(db, year, as_of, location_id, species):
     jan1 = date(year, 1, 1)
-    query = select(Animal).where(Animal.birth_date >= jan1, Animal.birth_date <= as_of)
+    query = (select(Animal.id, Animal.birth_date, Animal.birth_farm_id, Animal.location_id, Animal.status,
+                    Animal.status_changed_at)
+             .where(Animal.birth_date >= jan1, Animal.birth_date <= as_of))
     if species is not None:
         query = query.where(Animal.species == species)
-    calves = [a for a in (await db.execute(query)).scalars().all()
+    calves = [a for a in (await db.execute(query)).all()
               if location_id is None or (a.birth_farm_id or a.location_id) == location_id]
     dead = [a for a in calves if a.status == AnimalStatus.DEAD]
     death_dates = {}
@@ -288,7 +346,7 @@ async def year_analytics(db: AsyncSession, *, year: int, as_of: date, location_i
     jan1 = date(year, 1, 1)
     ly_as_of = same_point_last_year(as_of)
     openings = await load_herd_openings(db, [year - 1, year])
-    this = await load_year(db, year, as_of, location_id, species, openings[year])
+    this = await load_year(db, year, as_of, location_id, species, openings[year], deaths_until=as_of)
     last = await load_year(db, year - 1, ly_as_of, location_id, species, openings[year - 1])
 
     categories = {c.id: c for c in (await db.execute(select(Category))).scalars().all()}
@@ -343,13 +401,20 @@ async def year_analytics(db: AsyncSession, *, year: int, as_of: date, location_i
     daily = {}
     for row in deaths_ytd_f:
         daily[row[0]] = daily.get(row[0], 0) + row[4]
-    series = []
-    for start, end, label in bucket_ranges(jan1, as_of, bucket):
-        counts = dict(zero)
-        for row in deaths_ytd_f:
-            if start <= row[0] <= end:
-                counts[cat_key(row[3])] = counts.get(cat_key(row[3]), 0) + row[4]
-        series.append(dict(start=start, end=end, label=label, deaths=sum(counts.values()), by_category=counts))
+    ranges = bucket_ranges(jan1, as_of, bucket)
+    bucket_counts = [dict(zero) for _ in ranges]
+    index_of = {}
+    for index, (start, end, _label) in enumerate(ranges):
+        for offset in range((end - start).days + 1):
+            index_of[start + timedelta(days=offset)] = index
+    for row in deaths_ytd_f:
+        index = index_of.get(row[0])
+        if index is not None:
+            counts = bucket_counts[index]
+            key = cat_key(row[3])
+            counts[key] = counts.get(key, 0) + row[4]
+    series = [dict(start=start, end=end, label=label, deaths=sum(counts.values()), by_category=counts)
+              for (start, end, label), counts in zip(ranges, bucket_counts)]
     if bucket == "day":
         for index, point in enumerate(series):
             window = series[max(0, index - 6):index + 1]
@@ -368,7 +433,8 @@ async def year_analytics(db: AsyncSession, *, year: int, as_of: date, location_i
         per_day, running, out = {}, 0, []
         for row in rows:
             if category_id is None or row[3] == category_id:
-                per_day[row[0].timetuple().tm_yday] = per_day.get(row[0].timetuple().tm_yday, 0) + row[4]
+                doy = row[0].toordinal() - date(row[0].year, 1, 1).toordinal() + 1
+                per_day[doy] = per_day.get(doy, 0) + row[4]
         for doy in range(1, until + 1):
             running += per_day.get(doy, 0)
             out.append(running)

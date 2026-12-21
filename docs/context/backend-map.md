@@ -62,8 +62,8 @@ backend/
 | `services/cycle_outcome.py` | 468 | `cycle_result`, `is_overdue`, `find_open_cycle` (shared by births and abortions), `close_aborted`, `revert_source`, `apply_result`, `close_candidates`, `preview_csv`, change log (decision 0014) |
 | `services/dam_resolution.py` | 109 | `_females_by_tag`, `_pick_dam` (moved from reports_router), `resolve_mother_tags`, `resolve_birth_event_dams` |
 | `services/mortality.py` | 14 | `_validate_death_cause` |
-| `services/herd_opening.py` | 306 | `snapshots_at` (one-pass snapshots), `reconstruct_openings`, `load_herd_openings` (read-only), `rebuild_herd_opening`, `close_year`, `eat_today`, `transition_moves`, `_mark_stale` before_flush listener (decisions 0016-0017) |
-| `services/mortality_analytics.py` | 404 | `year_analytics` (by_category, series, cause matrix, cumulative, tiles), `load_year`, at-risk helpers, `calf_loss`, `poisson_p`, `build_insights` (decision 0016) |
+| `services/herd_opening.py` | 349 | `stock_deltas` (fast copy of `event_stock_adjustments`, kept equal by a test), `snapshots_at` (one-pass snapshots), `reconstruct_openings`, `load_herd_openings` (read-only), `rebuild_herd_opening`, `close_year`, `eat_today`, `transition_moves`, `_mark_stale` before_flush listener (decisions 0016-0017) |
+| `services/mortality_analytics.py` | 478 | `positive_deltas` (positive part of `event_stock_adjustments`, kept equal by a test), `year_analytics` (by_category, series, cause matrix, cumulative, tiles), `load_year`, at-risk helpers, `calf_loss`, `poisson_p`, `build_insights` (decision 0016) |
 | `services/common.py` | 41 | `_ANY_ROLE`, gestation/breeding constants, `_require_animal`, `_require_location`, `_CYCLE_LOAD` |
 | `services/seed.py` | 10 | `_seed_death_causes` (raw SQL, used by bootstrap) |
 

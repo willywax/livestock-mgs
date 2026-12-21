@@ -18,13 +18,12 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Optional, Tuple
 
 from models import (
-    Animal, AnimalLocationHistory, CategoryTransition, DailyLog, Event, HerdOpening, OpeningBalance, SpeciesType,
+    Animal, AnimalLocationHistory, CategoryTransition, DailyLog, Event, EventType, HerdOpening, OpeningBalance, SpeciesType,
 )
 from sqlalchemy import delete, event as sa_event, inspect as sa_inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from services.stock import event_stock_adjustments
 
 Key = Tuple[int, SpeciesType, int]  # (location_id, species, category_id)
 
@@ -34,6 +33,44 @@ STOCK_EVENT_COLUMNS = (
     Event.id, Event.event_type, Event.species, Event.category_id, Event.count, Event.is_stock_event,
     Event.offspring, Event.from_location_id, Event.to_location_id, Event.from_category_id, Event.to_category_id,
 )
+
+
+_MOVE_TYPES = frozenset((EventType.CATEGORY_CHANGE, EventType.WEANING))
+_IN_TYPES = frozenset((EventType.BIRTH, EventType.GIFT_IN, EventType.BOUGHT))
+_OUT_TYPES = frozenset((EventType.DEATH, EventType.SOLD, EventType.MISSING, EventType.GIFT_OUT))
+# Event types for which event_stock_adjustments can return anything.
+STOCK_TYPES = tuple(_MOVE_TYPES | _IN_TYPES | _OUT_TYPES | {EventType.TRANSFER})
+
+
+def stock_deltas(event, log_location_id):
+    """Same list as services.stock.event_stock_adjustments(event, log_location_id), zero deltas included,
+    without its per-call overhead (it runs for every event of the whole history in a 1 Jan rebuild).
+    tests/test_mortality_analytics.py::test_stock_deltas_match_event_stock_adjustments keeps them equal."""
+    if not event.is_stock_event:
+        return ()
+    kind = event.event_type
+    if kind == EventType.BIRTH and event.offspring:
+        return [(log_location_id, event.species, row['category_id'], 1)
+                for row in event.offspring if row['outcome'] == 'LIVE']
+    if kind == EventType.TRANSFER:
+        out = []
+        if event.from_location_id and event.category_id:
+            out.append((event.from_location_id, event.species, event.category_id, -event.count))
+        if event.to_location_id and event.category_id:
+            out.append((event.to_location_id, event.species, event.category_id, event.count))
+        return out
+    if kind in _MOVE_TYPES:
+        out = []
+        if event.from_category_id:
+            out.append((log_location_id, event.species, event.from_category_id, -event.count))
+        if event.to_category_id:
+            out.append((log_location_id, event.species, event.to_category_id, event.count))
+        return out
+    if kind in _IN_TYPES:
+        return [(log_location_id, event.species, event.category_id, event.count)] if event.category_id else ()
+    if kind in _OUT_TYPES:
+        return [(log_location_id, event.species, event.category_id, -event.count)] if event.category_id else ()
+    return ()
 
 
 async def snapshots_at(db: AsyncSession, cutoffs, with_transitions: bool = False) -> Dict[date, dict]:
@@ -54,10 +91,12 @@ async def snapshots_at(db: AsyncSession, cutoffs, with_transitions: bool = False
                    OpeningBalance.count, OpeningBalance.period_start)
             .where(OpeningBalance.period_start <= last))).all():
         items.append((row.period_start, 0, 0, "opening", row))
-    for row in (await db.execute(
+    # Only events that can change stock (stock_deltas returns nothing for the rest); executed on the
+    # connection to skip ORM result processing.
+    for row in (await (await db.connection()).execute(
             select(*STOCK_EVENT_COLUMNS, DailyLog.log_date, DailyLog.location_id.label("log_location_id"))
             .join(DailyLog, Event.daily_log_id == DailyLog.id)
-            .where(DailyLog.log_date <= last))).all():
+            .where(DailyLog.log_date <= last, Event.is_stock_event.is_(True), Event.event_type.in_(STOCK_TYPES)))).all():
         items.append((row.log_date, 1, row.id, "event", row))
     if with_transitions:
         for index, move in enumerate(await transition_moves(db, None, last)):
@@ -81,7 +120,7 @@ async def snapshots_at(db: AsyncSession, cutoffs, with_transitions: bool = False
             current[(payload.location_id, payload.species, payload.category_id)] = {
                 "count": payload.count, "start": payload.period_start}
         elif kind == "event":
-            for loc, species, cat, delta in event_stock_adjustments(payload, payload.log_location_id):
+            for loc, species, cat, delta in stock_deltas(payload, payload.log_location_id):
                 apply((loc, species, cat), day, delta)
         else:
             _day, loc, species, from_cat, to_cat = payload
@@ -115,7 +154,9 @@ def location_on(history, fallback_location_id, day):
 
 async def transition_moves(db: AsyncSession, date_from: Optional[date], date_to: date):
     """Register category transitions in [date_from, date_to] as (day, location, species, from_cat, to_cat)."""
-    query = (select(CategoryTransition, Animal.species, Animal.location_id)
+    query = (select(CategoryTransition.animal_id, CategoryTransition.transition_date,
+                    CategoryTransition.from_category_id, CategoryTransition.to_category_id,
+                    Animal.species, Animal.location_id)
              .join(Animal, CategoryTransition.animal_id == Animal.id)
              .where(CategoryTransition.transition_date <= date_to))
     if date_from is not None:
@@ -123,15 +164,17 @@ async def transition_moves(db: AsyncSession, date_from: Optional[date], date_to:
     rows = (await db.execute(query.order_by(CategoryTransition.transition_date, CategoryTransition.id))).all()
     if not rows:
         return []
-    animal_ids = {row[0].animal_id for row in rows}
+    animal_ids = {row.animal_id for row in rows}
     history = {}
     for move in (await db.execute(
-            select(AnimalLocationHistory).where(AnimalLocationHistory.animal_id.in_(animal_ids))
-            .order_by(AnimalLocationHistory.moved_date, AnimalLocationHistory.id))).scalars().all():
+            select(AnimalLocationHistory.animal_id, AnimalLocationHistory.moved_date,
+                   AnimalLocationHistory.from_location_id, AnimalLocationHistory.to_location_id)
+            .where(AnimalLocationHistory.animal_id.in_(animal_ids))
+            .order_by(AnimalLocationHistory.moved_date, AnimalLocationHistory.id))).all():
         history.setdefault(move.animal_id, []).append(move)
-    return [(t.transition_date, location_on(history.get(t.animal_id, []), current, t.transition_date),
-             species, t.from_category_id, t.to_category_id)
-            for t, species, current in rows]
+    return [(t.transition_date, location_on(history.get(t.animal_id, []), t.location_id, t.transition_date),
+             t.species, t.from_category_id, t.to_category_id)
+            for t in rows]
 
 
 async def reconstruct_openings(db: AsyncSession, years) -> Dict[int, Dict[Key, Tuple[int, str]]]:

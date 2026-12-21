@@ -485,6 +485,14 @@ async def test_second_first_save_is_skipped_not_an_error(db_session):
     assert [r.head for r in rows] == [50]
 
 
+async def test_negative_sale_counts_as_inflow_like_stock(client, db_session):
+    """A SOLD event with a negative count adds stock (counts are not validated, K07), so it adds at risk."""
+    c = await cats(db_session)
+    await event(db_session, EventType.SOLD, date(2025, 3, 1), -2, c["Koo"])
+    await event(db_session, EventType.SOLD, date(2025, 3, 2), 3, c["Koo"])
+    assert row_for(await report(client), c["Koo"])["at_risk"] == 52
+
+
 async def test_check_script_collect_matches_stock(db_session):
     from scripts.herd_opening_check import collect
     c = await cats(db_session)
@@ -520,3 +528,32 @@ async def test_snapshots_at_matches_build_stock_snapshot(db_session):
         expected = await build_stock_snapshot(db_session, day)
         assert together[day] == expected, day
         assert (await snapshots_at(db_session, [day]))[day] == expected, day
+
+
+async def test_positive_deltas_match_event_stock_adjustments():
+    """The report's fast helpers must equal the shared stock helper: positive_deltas its positive part,
+    stock_deltas all of it (zero deltas included), and STOCK_TYPES must cover every type it handles."""
+    import itertools
+    from types import SimpleNamespace
+    from services.herd_opening import STOCK_TYPES, stock_deltas
+    from services.mortality_analytics import INFLOW_TYPES, NEGATIVE_INFLOW_TYPES, positive_deltas
+    from services.stock import event_stock_adjustments
+    offspring_options = (None, [], [{"category_id": 7, "outcome": "LIVE"}, {"category_id": 8, "outcome": "STILLBIRTH"},
+                                    {"category_id": 7, "outcome": "LIVE"}])
+    checked = 0
+    for kind, stock, count, cat, from_loc, to_loc, from_cat, to_cat, offspring in itertools.product(
+            list(EventType), (True, False, None), (3, 0, -2), (5, None), (2, None), (4, None), (6, None), (9, None),
+            offspring_options):
+        row = SimpleNamespace(event_type=kind, is_stock_event=stock, count=count, category_id=cat, species=CATTLE,
+                              from_location_id=from_loc, to_location_id=to_loc, from_category_id=from_cat,
+                              to_category_id=to_cat, offspring=offspring)
+        full = event_stock_adjustments(row, 1)
+        assert list(stock_deltas(row, 1)) == full, row
+        assert list(positive_deltas(row, 1)) == [adj for adj in full if adj[3] > 0], row
+        if full:
+            assert kind in STOCK_TYPES and row.is_stock_event, row
+        if any(adj[3] > 0 for adj in full) and kind != EventType.DEATH:
+            # load_year fetches exactly these rows besides deaths
+            assert kind in INFLOW_TYPES or (kind in NEGATIVE_INFLOW_TYPES and count < 0), row
+        checked += 1
+    assert checked > 10000
