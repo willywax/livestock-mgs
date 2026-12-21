@@ -1,14 +1,14 @@
 # Domain rules and glossary
-Counts-based livestock inventory for a Tanzanian ranch: species cattle, sheep, goat; several farm locations; categories shown in Swahili. Sources: `memory/PRD.md` (historical, validate), `backend/seed_data.py`, `backend/models.py`. Fuller glossary: [context/glossary.md](context/glossary.md).
+Counts-based livestock inventory for a Tanzanian ranch: species cattle, sheep, goat; several farm locations; categories shown in Swahili. Sources: `memory/PRD.md` (historical, validate), `backend/seed_data.py`, `backend/models/`. Fuller glossary: [context/glossary.md](context/glossary.md).
 
 ## Rules
 - Animals are tracked as COUNTS per location + species + category; individual animals are an optional separate register.
-- Events: birth, death, sold, missing, gift in/out, bought, transfer, category change, abortion (early/mid/late), weaning.
+- Events: birth, death, sold, missing, gift in/out, bought, transfer, category change, abortion (early/mid/late), weaning, and the non-stock PD test and service.
 - Opening balances per period seed the counts; daily logs may be "no events" and can be locked.
 - Negative stock is blocked for non-admins; admin may override (from PRD; exact enforcement Unverified).
 - Roles: admin (everything), data_entry (create logs/events/animals), viewer (read).
 - Farm health: dipping, deworming, vaccination with configurable intervals and overdue/upcoming views. Rotation of chemicals and outbound notifications are not implemented.
-- Tag identity is local free text (animal tags on events, `animals.tag_number`). The external Registry integration was removed.
+- Tag identity is local: `animals.tag_number` plus `animal_identifiers` (visual tags, EIDs); events cite tags as free text. The external Registry integration was removed.
 
 ## Glossary
 | Term | Meaning |
@@ -35,28 +35,50 @@ The board covers active registered females, with overlapping categories rather t
 - First calving only fires for a female whose current category is the rule's source (Mitamba) and who has no earlier `first_calving` transition.
 - UI: Animals > Transition Queue (`/animals/transitions`, admin and data entry) lists due animals per rule with a farm/species filter; selecting rows and confirming calls the bulk-confirm route. Thresholds are edited by an admin in Settings > Category Transition Rules. An animal's profile shows its last category changes under "Category history".
 
-## Cycle results (2026-12-21, decision 0014)
-- Every reproductive cycle has one result: Calved (date, live / stillbirth / assisted), Aborted (date, stage), Open (not pregnant or PD error), Unknown (lost track) or In progress. An in-progress cycle past its expected date is overdue.
-- A daily-log abortion (dam = mother tag, or the animal tag when there is no mother tag) and a Reproduction-page abortion close the dam's newest cycle without a result as Aborted on that date; with no such cycle a new Aborted cycle is created. A birth closes the same cycle (one shared lookup). Deleting or editing the daily-log abortion undoes its close unless the cycle was changed since. The close is part of the save: an abortion naming a tag that is not a registered female is refused. When the dam's tag fell off, record the abortion without a tag; retag her within 30 days and add her tag to the abortion from the To tag page, which then closes her cycle.
-- Admins close old cycles in bulk or from a CSV on Breeding -> "Close old cycles". Every change records who, when, and the values before and after.
 
-## Family tab (2026-12-21, decision 0015)
-- A dam is `dam_id`, else a `mother_tag` naming exactly one female of the same species on the calf's farm. The sire is not recorded.
+## Calendar-year reporting (decisions 0013, 0016)
+- Every yearly figure (mortality, calving rate) runs over the calendar year, 1 January to 31 December. It resets on 1 January; there is no rolling 12 months and no farm-specific season.
+- "Year to date" runs from 1 Jan of the report year to the report date (`as_of`, default today in East Africa Time, UTC+03:00; 31 Dec for a past year). Last year's figure uses the same window one year earlier; 29 Feb compares with 28 Feb.
+- The year's starting herd is the head on 1 Jan (see Mortality). Closing and locking the past year (R15) is not built yet.
+
+## Births and offspring tags (branch `feat/birth-tags`; details in [birth-tags.md](birth-tags.md))
+- Every birth needs a dam and one row per offspring. Count-only births are refused (422). Each offspring row has `outcome` LIVE or STILLBIRTH and `sex` male or female.
+- The dam tag must resolve, through the tag search below, to exactly one active female of the same species registered at the birth farm. No match or several matches is refused.
+- A live offspring needs either a real tag (not already used by an active animal or identifier, not `TEMP...`, `NEW` or `UNTAGGED`, unique within the birth) or "Not tagged yet" (`temp: true`), which generates a `TEMP-<farm>-<date>-NNN` tag. Stillbirths need no tag and create no animal.
+- The same rules apply to every species (cattle, sheep, goats) and to every entry path: daily-log birth events, the Reproduction page, reproductive-cycle create/update, standalone calving events, registering an animal as born, and born rows in the animals CSV import. Live offspring are registered in Ndama Dume/Jike (cattle) or Vichinda Dume/Jike (sheep, goats).
+- One birth = one reproductive cycle. Twins share the cycle; a second save for the same dam and date is refused unless it edits that birth. A birth closes the dam's newest cycle without a result, else creates a cycle.
+- Temporary tags: Animals > To tag lists active animals whose tag is still temporary and who have no real active identifier. Age counts from birth (acquisition date for old records). Amber from 30 days, red after `TEMP_TAG_MAX_DAYS` (default 45). It is a reminder; nothing is blocked. Retagging keeps the temporary tag as an inactive identifier.
+- Registered offspring cannot be removed by deleting or retyping their birth; a daily log with a structured birth cannot change farm or date.
+
+## Tag search (branch `fix/tag-search`, `backend/services/tag_search.py`)
+- One search is used by the Animal register, the tag pickers, birth/abortion dam resolution, `mother_tag` resolution and identifier lookup. It searches the animal's primary `tag_number` and every active identifier (visual tag, EID and other types). Names and the legacy `registry_tag_id` are not searched.
+- Input and stored values are normalised: upper case, spaces, hyphens, tabs and line breaks removed.
+- Tiers, first non-empty tier wins, and only that tier is returned: (1) exact match; for EIDs a 15-digit decimal also matches the same number in hex (optional `0x`, leading zeros ignored); (2) ends with the query, only for queries of 3 characters or more; (3) starts with the query. A query matching no tier returns nothing. There is no "contains" match.
+- Filters (species, farm, sex, status) are applied before the tier is chosen. Where one animal is required (dam, lookup), several matches are an error, not a guess.
+
+## Cycle results (decision 0014)
+- Every reproductive cycle has one result, derived in this order: Aborted (status ABORTED or outcome abortion; date, stage), Calved (a calving date; live / stillbirth / assisted), Open or Unknown when an admin closed it so (`closed_result`), Open when the PD said not pregnant, else In progress. An in-progress cycle past its expected date (the cycle's expected date, else PD date + gestation - months pregnant × 30; cattle 283 days, sheep and goats 150) is overdue.
+- A daily-log abortion (dam = mother tag, or the animal tag when there is no mother tag) and a Reproduction-page abortion close the dam's newest cycle without a result as Aborted on that date; with no such cycle a new Aborted cycle is created. A birth closes the same cycle (one shared lookup). Deleting or editing the daily-log abortion undoes its close unless the cycle was changed since. The close is part of the save: an abortion naming a tag that is not one registered female is refused (422). When the dam's tag fell off, record the abortion without a tag; retag her within `ABORTION_RETAG_DAYS` (30) and add her tag to the abortion from the To tag page, which then closes her cycle.
+- Admins close old cycles (in progress and past the expected date, or PD pregnant more than 10 months ago) in bulk or from a CSV on Breeding > "Close old cycles". Every change records who, when, and the values before and after (`reproductive_cycle_changes`). There is no screen for that history yet.
+
+## Calving report and calving rate (decision 0013)
+- A calving is one `reproductive_cycles` row with an actual calving date. Same dam, births within 2 days = one calving (twins); a twin count is the number of calvings with two or more offspring.
+- Cows calved = distinct dams. Born = offspring of those calvings (live + stillbirths); a calving recorded without offspring counts as one.
+- Calving rate (calendar year) = calves born from 1 Jan to the report end date ÷ breeding females on 1 Jan, by farm and species, in percent. Breeding females = Koo and Mitamba females at breeding age on 1 Jan (cattle 24 months, sheep and goats 18), alive and on the farm that day (location from the move log). The previous year's figure covers the same window and is shown only when that year has any calving.
+
+## Family tab (decision 0015)
+- A dam is `dam_id`, else a `mother_tag` naming exactly one female of the same species on the calf's farm.
+- The sire is not recorded: the tab always shows "Not recorded".
 - Offspring are listed per calving (cycle with a CALVED or ABORTED result); twins share a row group, stillbirths show without a tag, abortions show as a row with no calf.
-- Weaned = a registered live calf that reached 7 months alive, or left (sold, died, missing) at 7 months or older. Calves under 7 months are not in the base. Weaned % = weaned ÷ base.
+- Weaned = a registered live calf that was still alive (active or transferred) at 7 months, or that left the herd (sold, given away, died, missing) at 7 months or older. Calves under 7 months are not in the base. Weaned % = weaned ÷ base.
 - Offspring sales = live offspring with status sold by a SOLD event (gifts out excluded); price per head from the sale detail.
-- Set dam (admin): same species, female, at least one gestation older (cattle 283 days, sheep/goats 150); unknown birth dates are allowed and logged as unchecked.
+- Set dam (admin): same species, female, not the animal itself or a descendant, and at least one gestation older (cattle 283 days, sheep/goats 150); unknown birth dates are allowed and logged as unchecked. Every Set dam is logged in `animal_dam_changes`.
 
-## Mortality (2026-12-21, decision 0016)
-- Year = calendar year (1 Jan to 31 Dec). Rates compare with the same day one year earlier (29 Feb uses 28 Feb).
-- At risk for a farm, species and category = head on 1 Jan + births, purchases, gifts in, transfers in and category moves into the category (daily-log category change or weaning, and register transitions such as Ndama to Achishwa) up to the report date. A death counts against the category recorded on the death. Herd and farm totals count each animal once: moves between categories, and transfers between farms in the filter, are not added again.
-- Rate = deaths ÷ at risk × 100. Projected full year = deaths so far ÷ days elapsed × days in the year.
+## Mortality (decisions 0016-0017)
+- Year = calendar year (see above).
+- At risk for a farm, species and category = head on 1 Jan + births, purchases, gifts in, transfers in and category moves into the category (daily-log category change or weaning, and register transitions such as Ndama to Achishwa) up to the report date. Sales, deaths and other exits are not subtracted. A death counts against the category recorded on the death. Herd and farm totals count each animal once: moves between categories, and transfers between farms in the filter, are not added again.
+- Mortality rate = deaths ÷ at risk × 100. Projected full year = deaths so far ÷ days elapsed × days in the year.
 - Head on 1 Jan: the year close's opening balances dated 1 Jan when they exist, otherwise rebuilt from events. A scheduled job saves it in `herd_opening` at 00:30 EAT on 1 January; until then reports compute it without saving ("computed (not saved)"). Any change to data dated before a saved 1 Jan (events, daily-log dates, opening balances, including the year close itself, and register transitions) marks that year stale; an admin rebuild refreshes it and clears the flag. Reports never write.
 - Targets: an admin sets a target % per year and species, optionally per category (category target first, else the species target).
 - Calf loss = registered calves born this year that died before 7 months ÷ registered calves born this year.
 - Insights compare each category and each farm with the same point last year. They appear only with at least 5 deaths and a Poisson p-value under 0.05, worst first, at most 5.
-
- (2026-12-20, decision 0013)
-- A calving is one `reproductive_cycles` row with an actual calving date. Same dam, births within 2 days = one calving (twins); a twin count is the number of calvings with two or more offspring.
-- Cows calved = distinct dams. Born = offspring of those calvings (live + stillbirths); a calving recorded without offspring counts as one.
-- Calving rate (calendar year Jan-Dec) = calves born from 1 Jan to the report end date ÷ breeding females on 1 Jan, by farm and species. Breeding females = Koo and Mitamba females at breeding age on 1 Jan (cattle 24 months, sheep and goats 18), alive and on the farm that day (location from the move log). The previous year's figure covers the same window and is shown only when that year has any calving.

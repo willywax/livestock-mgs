@@ -1,17 +1,33 @@
 # Data model
 Every column, constraint and an ER diagram: [context/data-model.md](context/data-model.md). Source: `backend/models/` package (enums.py, core.py, animals.py, health.py, reproduction.py, reconciliation.py, sales.py, mortality.py).
 
-## Entities (18 tables in the models package)
-`users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`, `animals`, `health_intervals`, `farm_health_events`, `vaccine_types`, and (reproduction/profile, added 2026-11-08) `bull_assignments`, `reproductive_cycles`, `bcs_records`, `animal_photos`, `animal_notes`. Also `animal_location_history` (added 2026-11-08: animal move log written by the event-to-register sync; decision 0009). `animals.is_temp_tag` (boolean, added 2026-11-08: temporary tag for untagged newborns; see `POST /api/animals/{id}/replace-tag`).
+## Entities (33 tables in the models package, 2026-12-21)
+Core: `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`. Register: `animals`, `animal_identifiers`, `animal_location_history`, `animal_photos`, `animal_notes`, `animal_dam_changes`, `category_transition_rules`, `category_transitions`, `event_animal_links`. Health: `health_intervals`, `farm_health_events`, `vaccine_types`. Reproduction: `bull_assignments`, `reproductive_cycles`, `reproductive_cycle_changes`, `reproductive_events`, `bcs_records`. Reconciliation: `reconciliation_sessions`, `reconciliation_entries`. Sales: `customers`, `sale_details`. Mortality: `death_causes`, `mortality_thresholds`, `herd_opening`, `mortality_targets`. `animals.is_temp_tag` (boolean, added 2026-11-08) marks a generated temporary tag.
+
+### Added on the December 2026 branches (all additive)
+| Branch | Table / column | Type | How it reaches an existing DB |
+|---|---|---|---|
+| `fix/tag-search` | 6 expression indexes on normalised `animals.tag_number` and `animal_identifiers.id_value` (prefix and reverse/suffix, `text_pattern_ops`) | index only | `backend/migrations/add_tag_search_indexes.sql` (run outside a transaction; not in startup) |
+| `feat/birth-tags` | `animals.dam_id` (FK animals, indexed), `animals.birth_farm_id` (FK locations), `animals.birth_cycle_id` (FK reproductive_cycles, indexed) | nullable INTEGER | `backend/migrations/add_birth_tags.sql` only (not in startup DDL) |
+| `feat/birth-tags` | `reproductive_cycles.offspring` (JSON list of offspring rows), `.birth_farm_id` (FK locations), `.birth_event_id` (FK events, unique `uq_cycle_birth_event`) | nullable | `add_birth_tags.sql` only |
+| `feat/birth-tags` | `events.offspring` (JSON, structured birth offspring) | nullable | `add_birth_tags.sql` only |
+| `feat/calving` | `reproductive_cycles.source` (`BACKFILL` or NULL) | nullable VARCHAR(20) | startup DDL and `add_cycle_source.sql` |
+| `feat/cycle-outcome` | `reproductive_cycles.closed_result` (`OPEN` / `UNKNOWN` / NULL) | nullable VARCHAR(20) | startup DDL and `add_cycle_outcome.sql` |
+| `feat/cycle-outcome` | new table `reproductive_cycle_changes` (cycle result audit: who, when, source, before/after JSON) | table | `create_all` and `add_cycle_outcome.sql` |
+| `feat/family-tab` | new table `animal_dam_changes` (Set dam audit) | table | `create_all` and `add_animal_dam_changes.sql` |
+| `feat/mortality` | new tables `herd_opening` (head on 1 Jan) and `mortality_targets` | table | `create_all` and `add_mortality_year.sql` |
+| `feat/mortality` | `herd_opening.stale` | nullable BOOLEAN DEFAULT FALSE | startup DDL and `add_herd_opening_stale.sql` |
+Every column is listed in [context/data-model.md](context/data-model.md). No column was dropped, renamed, retyped or tightened.
+
 Legacy: table `registry_sync_outbox` still exists in existing databases but has no model; never drop it in routine work.
 
 ## Invariants
 - Stock is per Location + Species + Category. `stock_levels` = opening balance + applied events; the recompute endpoint is the repair path.
 - Event create/edit/delete adjust stock symmetrically in the same transaction as the event write.
 - Transfer: subtract source, add destination, atomically. Category change: same location, atomic.
-- Aggregate counts and the individual `animals` register are separate; a birth event does not create an Animal row.
+- Aggregate counts and the individual `animals` register are separate tables. Since `feat/birth-tags` a birth (from any entry path) creates one Animal row per live offspring and one reproductive cycle, in the same transaction as the event (`services/births.py`).
 - `animals.registry_tag_id` is an inert legacy nullable column: echoed in responses, never written by code. Local Animal `birth_date`/`status` are Shamba's own data again.
-- `animals.lifetime_calvings` (nullable INTEGER, added 2026-11-20) is a derived count of calving cycles (abortions excluded), backfilled once from `reproductive_cycles` and then recounted by `_sync_lifetime_calvings` after every cycle create, calving_outcome update or delete (best-effort: failures are logged as warnings and never raised, so the value can drift until the next save); exposed by `/api/reports/reproductive-status`. Run `backend/migrations/add_lifetime_calvings.sql` before release to add the column and initialize NULL counters; repeated runs preserve existing counters.
+- `animals.lifetime_calvings` (nullable INTEGER, added 2026-11-20) is a derived count of calving cycles (abortions excluded), backfilled once from `reproductive_cycles` and then recounted by `_sync_lifetime_calvings` after every cycle create, calving_outcome update or delete (best-effort: failures are logged as warnings and never raised, so the value can drift until the next save; births saved through `services/births.py` set it directly from the dam's calved cycles); exposed by `/api/reports/reproductive-status`. Run `backend/migrations/add_lifetime_calvings.sql` before release to add the column and initialize NULL counters; repeated runs preserve existing counters.
 - `events.animal_tags` / `offspring_tags` / `mother_tag` are plain comma-separated text.
 - Enums are native PostgreSQL enums. The database stores the uppercase member NAMES (e.g. `ADMIN`, `LIVE_CALF`); Python/API values are lowercase.
 - Reproduction: one `reproductive_cycles` row per service/pregnancy/calving of a FEMALE animal (`cycle_number` per animal); `calving_interval_days`/`days_to_service` are derived from the previous calved cycle; bull assignments reference a MALE animal. `reproductive_cycles.source` (nullable VARCHAR(20), added 2026-12-20) is `BACKFILL` for cycles created by `backend/scripts/backfill_calvings.py`, NULL otherwise; apply `backend/migrations/add_cycle_source.sql` (startup DDL also adds it). Cycles with an `actual_calving_date` are the only source of calvings (decision 0013). Every cycle has one derived result (CALVED, ABORTED, OPEN, UNKNOWN, IN_PROGRESS; decision 0014): `reproductive_cycles.closed_result` (nullable VARCHAR(20), added 2026-12-21) holds an explicit OPEN/UNKNOWN close, and the new table `reproductive_cycle_changes` logs who changed a cycle result, when, and the before/after values; apply `backend/migrations/add_cycle_outcome.sql` (startup also creates both). Photos store only a GCS object path. `animal_dam_changes` (new table, 2026-12-21, decision 0015) logs each admin "Set dam" change (old/new dam id and tag, whether the age gap was checked, user, time); apply `backend/migrations/add_animal_dam_changes.sql` (startup also creates it).

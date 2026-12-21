@@ -1,0 +1,35 @@
+# Changelog
+One entry per merged branch, newest first. Dates are commit dates (EAT). Deployment state of each entry is Unverified unless stated. Details: docs/DOMAIN.md, docs/context/api.md, docs/KNOWN_ISSUES.md.
+
+## 2026-12-21 · `docs/dec-2026`
+Documentation brought in line with the code at cd3cda6: domain rules, data model, API reference, known issues (current state only), roadmap, this changelog, and the safe-database workflow in CLAUDE.md. No code changes.
+
+## 2026-12-21 · `feat/mortality` (7b8d98b, 1305757, cd3cda6)
+- Calendar-year mortality on `GET /api/reports/mortality` (new params `year`, `as_of`, `farm`, `category_id`, `bucket`): at risk per category, rate, same point last year, projected full year, targets, series, cumulative curve, cause matrix, calf loss under 7 months, insights. Original fields unchanged.
+- Head on 1 Jan saved in the new `herd_opening` table by a scheduled close-year job (`POST /api/internal/herd-opening/close-year`, Google OIDC) or the admin rebuild; reports never write. Back-dated changes mark a year `stale` (new column).
+- Mortality targets: new `mortality_targets` table and CRUD routes; `GET /api/herd-opening`.
+- Faster per-event loop (`scripts/bench_mortality_report.py` for timing).
+- Migrations: `add_mortality_year.sql`, `add_herd_opening_stale.sql`. Decisions 0016, 0017. Frontend not updated yet (ROADMAP R16).
+
+## 2026-12-21 · `feat/family-tab` (025247a, e00e170)
+- Abortion close is strict and part of the event save: a named dam that is not one registered female returns 422; untagged abortions wait on the To tag page (30 days). `scripts/backfill_abortions.py` closes old abortions (dry run by default).
+- Animal profile tabs (Overview, Family, Breeding, Health, Timeline). `GET /api/animals/{id}/family`: dam, siblings, offspring per calving, productivity (weaned %, offspring sales); sire "Not recorded".
+- Admin Set dam (`POST /api/animals/{id}/dam`) with the new `animal_dam_changes` audit table (`add_animal_dam_changes.sql`). Decision 0015.
+
+## 2026-12-21 · `feat/cycle-outcome` (4e36ce7)
+- One derived result per reproductive cycle: Calved, Aborted, Open, Unknown, In progress (with overdue). New column `reproductive_cycles.closed_result` and new table `reproductive_cycle_changes`.
+- Daily-log and Reproduction-page abortions close the dam's open cycle (or create an aborted cycle).
+- Admin "Close old cycles" screen: candidates, bulk apply, CSV preview (`/api/cycle-outcomes/*`), change log route. Migration `add_cycle_outcome.sql`. Decision 0014.
+
+## 2026-12-20 · `feat/calving` (6a64e8f)
+- `GET /api/reports/calving` reads cycles only, with calves per calving, twins, intervals and the calendar-year calving rate with last-year comparison; Reports page presets and CSV/Excel export.
+- `scripts/backfill_calvings.py` creates cycles for historical calves with an unambiguous dam. New column `reproductive_cycles.source` (`add_cycle_source.sql`). Decision 0013.
+
+## 2026-12-20 · `feat/birth-tags` (4857977)
+- Every birth needs a dam and one row per offspring (LIVE/STILLBIRTH, sex, real tag or temporary tag), for all species and every entry path (daily log, Reproduction page, cycles, register, CSV). Count-only births return 422. Saved in one transaction by `services/births.py`.
+- `POST /api/births`; Animals > To tag (`GET /api/animals/to-tag`), amber at 30 days, red after `TEMP_TAG_MAX_DAYS` (45).
+- New nullable columns `animals.dam_id`, `birth_farm_id`, `birth_cycle_id`; `reproductive_cycles.offspring`, `birth_farm_id`, `birth_event_id`; `events.offspring` (`add_birth_tags.sql`, not in startup DDL).
+
+## 2026-12-20 · `fix/tag-search` (b8d31f4)
+- One server-side tiered tag search (`services/tag_search.py`): normalised exact match (with EID decimal/hex forms), then suffix (3+ characters), then prefix, over primary tags and active identifiers. Used by `GET /api/animals?search=`, lookup-by-id, pickers and dam resolution. New `matched_tag` in animal responses (`search_tags` already existed). Before this, search was a case-insensitive "contains" match that also covered names and registry IDs.
+- Expression indexes in `add_tag_search_indexes.sql` (run outside a transaction).

@@ -67,6 +67,7 @@ Source: `backend/models/core.py`.
 - `animal_tags: Text ?`; `cause_of_death: String(255) ?`; `disease_id: Integer ? [FK diseases.id]`.
 - `days_sick: Integer ?`; `attending_vet: String(255) ?`; `abortion_stage: SQLEnum(AbortionStage) ?`.
 - `mother_tag: String(100) ?`; `offspring_tags: Text ?`; `buyer_name: String(255) ?`.
+- `offspring: JSON ?` (added on `feat/birth-tags` by migrations/add_birth_tags.sql only, not startup DDL): structured birth offspring, a copy of the cycle's `offspring` list written by `services/births.py` `save_daily_birth`; `offspring_tags` and `count` are then derived from it (live offspring only).
 - `buyer_phone: String(50) ?`; `buyer_address: Text ?`; `sale_price: Integer ?`.
 - `gift_party_name: String(255) ?`; `gift_party_phone: String(50) ?`; `gift_reason: Text ?`.
 - `created_at: DateTime(timezone=True) ? [default=UTC now]`; `created_by: Integer ? [FK users.id]`.
@@ -81,15 +82,16 @@ Source: `backend/models/core.py`.
 - ORM relationships: `location=relationship('Location')`; `category=relationship('Category')`.
 
 ## animals / Animal
-Source: `backend/models/animals.py`.
+Source: `backend/models/animals.py`. Tag search indexes (`fix/tag-search`, migrations/add_tag_search_indexes.sql, `CREATE INDEX CONCURRENTLY`, not in startup): `ix_animals_normalized_tag_pattern`, `ix_animals_normalized_tag_reverse` on the normalised `tag_number`; `ix_identifiers_lower_pattern`, `ix_identifiers_reverse_pattern`, `ix_identifiers_normalized_pattern`, `ix_identifiers_normalized_reverse` on `animal_identifiers.id_value` (the normalised two are partial, `WHERE is_active`). The normalisation mirrors `services/tag_search.py` `normalized_tag_sql`.
 
 - `id: Integer ! [PK; IX]`; `tag_number: String(100) ! [IX]`; `name: String(100) ?`.
 - `species: SQLEnum(SpeciesType) !`; `category_id: Integer ! [FK categories.id]`; `location_id: Integer ! [FK locations.id]`.
 - `sex: SQLEnum(AnimalSex) !`; `birth_date: Date ?`; `mother_tag: String(100) ?`.
+- `dam_id: Integer ? [FK animals.id; IX]`, `birth_farm_id: Integer ? [FK locations.id]`, `birth_cycle_id: Integer ? [FK reproductive_cycles.id; IX]` (added on `feat/birth-tags` by migrations/add_birth_tags.sql only, not startup DDL). Written by `services/births.py` for every newborn, by scripts/backfill_calvings.py (dam and birth cycle), and by `POST /api/animals/{id}/dam` (`dam_id`). The Family tab resolves a dam as `dam_id`, else `mother_tag`.
 - `father_tag: String(100) ?`; `acquisition_type: SQLEnum(AnimalAcquisitionType) !`; `acquisition_date: Date !`.
 - `status: SQLEnum(AnimalStatus) ! [default=AnimalStatus.ACTIVE]`; `status_changed_at: DateTime(timezone=True) ?`; `notes: Text ?`.
 - `registry_tag_id: String(100) ? [IX]`; `is_temp_tag: Boolean ! [default=False; server_default 'false']` (added 2026-11-08 via startup `ADD COLUMN IF NOT EXISTS is_temp_tag BOOLEAN DEFAULT FALSE`, nullable in existing PostgreSQL databases; the model says NOT NULL for fresh/SQLite databases; true while the tag is a generated `TEMP-<LOC>-<YYYYMMDD>-NNN` placeholder).
-- `lifetime_calvings: Integer ?` (added 2026-11-20 via startup `ADD COLUMN IF NOT EXISTS lifetime_calvings INTEGER`; derived count of `reproductive_cycles` rows with `calving_outcome` in LIVE_CALF/STILLBIRTH/ASSISTED_LIVE/ASSISTED_DEAD (abortions excluded); NULL = not backfilled; initialized by migrations/add_lifetime_calvings.sql for NULL counters, not by startup code; afterwards `_sync_lifetime_calvings` (server.py, next to the reproductive-cycle routes) recounts it after cycle create / `calving_outcome` update / delete, best-effort in a savepoint with warnings only; reproductive_events and the daily-log sync do not write cycles so they do not touch it; exposed by /api/reports/reproductive-status).
+- `lifetime_calvings: Integer ?` (added 2026-11-20 via startup `ADD COLUMN IF NOT EXISTS lifetime_calvings INTEGER`; derived count of `reproductive_cycles` rows with `calving_outcome` in LIVE_CALF/STILLBIRTH/ASSISTED_LIVE/ASSISTED_DEAD (abortions excluded); NULL = not backfilled; initialized by migrations/add_lifetime_calvings.sql for NULL counters, not by startup code; afterwards `_sync_lifetime_calvings` (server.py, next to the reproductive-cycle routes) recounts it after cycle create / `calving_outcome` update / delete, best-effort in a savepoint with warnings only; since `feat/birth-tags` every birth path (daily log, reproductive events, cycles, register, CSV) writes a cycle through `services/births.py`, which sets it to the dam's number of non-abortion calved cycles; exposed by /api/reports/reproductive-status).
 - `created_by: Integer ? [FK users.id]`; `created_at: DateTime(timezone=True) ? [default=UTC now]`.
 - `updated_at: DateTime(timezone=True) ? [default=UTC now; onupdate=UTC now]`.
 - Table constraints/indexes: `(UniqueConstraint('tag_number', 'species', 'location_id', name='uq_animal_tag'),)`.
@@ -229,6 +231,7 @@ New enums: `ServiceType {natural, ai}`, `PDResult {pregnant, open, repeat}`, `Re
 - `calf_sex: SQLEnum(AnimalSex) ?`; `calf_animal_id: Integer ? [FK animals.id]`; `abortion_stage: SQLEnum(AbortionStage) ?`.
 - `bcs_at_service`, `bcs_at_calving: Numeric(3,1) ?` (API validates 1.0-5.0).
 - `calving_interval_days`, `days_to_service: Integer ?` (computed on save from the previous cycle that has an `actual_calving_date`).
+- `offspring: JSON ?` (list of `{outcome LIVE|STILLBIRTH, sex, temp, tag, animal_id, category_id?}`), `birth_farm_id: Integer ? [FK locations.id]`, `birth_event_id: Integer ? [FK events.id; unique uq_cycle_birth_event]` (all added on `feat/birth-tags` by migrations/add_birth_tags.sql only, not startup DDL). Written by `services/births.py`; `birth_event_id` links a cycle to the daily-log BIRTH event that created it.
 - `source: String(20) ?` (added 2026-12-20 via startup `ADD COLUMN IF NOT EXISTS` and migrations/add_cycle_source.sql): `BACKFILL` when created by scripts/backfill_calvings.py; NULL for API/UI rows. Read by `/api/reports/calving`. The backfill also writes `animals.dam_id`, `animals.birth_date` (only when NULL), `animals.birth_cycle_id`, `calf_animal_id` (only when NULL) and the dam totals (decision 0013).
 - `closed_result: String(20) ?` (added 2026-12-21 via startup `ADD COLUMN IF NOT EXISTS` and migrations/add_cycle_outcome.sql): `OPEN` (not pregnant / PD error) or `UNKNOWN` (lost track) when a cycle is closed on the "Close old cycles" screen; status is then set to OPEN. NULL otherwise. The derived result (`services/cycle_outcome.py` `cycle_result`) is ABORTED, CALVED, `closed_result`, OPEN for PD open, else IN_PROGRESS (decision 0014).
 - `status: SQLEnum(ReproductiveCycleStatus) ! [default OPEN]`; `notes: Text ?`; `created_by: Integer ? [FK users.id]`; `created_at`, `updated_at: DateTime(timezone=True)`.
@@ -236,7 +239,7 @@ New enums: `ServiceType {natural, ai}`, `PDResult {pregnant, open, repeat}`, `Re
 
 ## reproductive_cycle_changes / ReproductiveCycleChange (new table 2026-12-21, created by `create_all`; also migrations/add_cycle_outcome.sql)
 - `id: Integer ! [PK; IX]`; `cycle_id: Integer ! [IX]` (no FK, so the history outlives a cycle removed by a reverted abortion); `animal_id: Integer ? [IX]`.
-- `changed_by: Integer ? [FK users.id]` (always set by the code since 2026-12-22; jobs use the inactive `system` user); `changed_at: DateTime(timezone=True) !`.
+- `changed_by: Integer ? [FK users.id]` (always set by the code since commit 025247a, 2026-12-21; jobs use the inactive `system` user); `changed_at: DateTime(timezone=True) !`.
 - `source: String(30) !`: `bulk`, `csv`, `daily_log`, `reproductive_event`, `revert`, `BACKFILL` (scripts/backfill_abortions.py); `source_ref: String(50) ?` (`event:<id>` for a daily-log abortion, `repro_event:<id>`).
 - `before`, `after: JSON ?` (status, closed_result, actual_calving_date, calving_outcome, abortion_stage, calf_animal_id, calf_sex, birth_farm_id, offspring, notes; enum names). `before` NULL = the change created the cycle; `after` NULL = it removed it. `note: Text ?`.
 
