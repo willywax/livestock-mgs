@@ -7,8 +7,8 @@ from sqlalchemy import select
 
 from conftest import FARM_ID, auth, category_id, make_daily_log, post_event
 from models import (AbortionStage, Animal, AnimalAcquisitionType, AnimalSex, AnimalStatus, CalvingOutcome,
-                    PDResult, ReproductiveCycle, ReproductiveCycleChange, ReproductiveCycleStatus as CS,
-                    SpeciesType)
+                    DailyLog, Event, EventType, PDResult, ReproductiveCycle, ReproductiveCycleChange,
+                    ReproductiveCycleStatus as CS, ReproductiveEvent, ReproductiveEventType, SpeciesType, User)
 
 pytestmark = pytest.mark.asyncio
 CATTLE = SpeciesType.CATTLE
@@ -64,7 +64,9 @@ async def test_daily_log_abortion_closes_open_cycle_and_delete_reverts(client, d
     assert d.status_code == 200, d.text
     c = await fresh(db_session, ReproductiveCycle, cycle.id)
     assert (c.status, c.calving_outcome, c.actual_calving_date) == (CS.PREGNANT, None, None)
-    assert [x.source for x in await changes(db_session, cycle.id)] == ["daily_log", "revert"]
+    rows = await changes(db_session, cycle.id)
+    assert [x.source for x in rows] == ["daily_log", "revert"]
+    assert all(x.changed_by is not None for x in rows)  # the undo row carries the deleting user
 
 
 async def test_daily_log_abortion_without_open_cycle_creates_aborted_cycle(client, db_session):
@@ -186,3 +188,116 @@ async def test_birth_skips_cycle_closed_as_unknown(client, db_session):
     db_session.add(closed)
     await db_session.commit()
     assert await find_open_cycle(db_session, dam.id) is None
+
+
+async def test_abortion_with_unresolvable_dam_is_rejected_and_nothing_saved(client, db_session):
+    await animal(db_session, "BULL-1", sex=AnimalSex.MALE, category="Ndama Dume")
+    log = await make_daily_log(db_session, FARM_ID, date(2026, 6, 15))
+    for tags, word in (({"mother_tag": "GHOST"}, "no registered animal"), ({"animal_tags": "BULL-1"}, "not a female")):
+        r = await post_event(client, log, event_type="abortion", species="cattle", count=1, is_stock_event=False, **tags)
+        assert r.status_code == 422 and word in r.json()["detail"], r.text
+    # Batch create: the whole daily log is refused, not saved half-done.
+    body = {"location_id": FARM_ID, "log_date": "2026-06-16", "events": [
+        {"event_type": "abortion", "species": "cattle", "count": 1, "is_stock_event": False, "mother_tag": "GHOST"}]}
+    r = await client.post("/api/daily-logs", json=body, headers=auth("admin"))
+    assert r.status_code == 422, r.text
+    assert (await db_session.execute(select(Event))).scalars().all() == []
+    assert (await db_session.execute(select(DailyLog).where(DailyLog.log_date == date(2026, 6, 16)))).first() is None
+    assert (await db_session.execute(select(ReproductiveCycle))).scalars().all() == []
+
+
+async def test_untagged_abortion_waits_for_dam_tag_then_closes_cycle(client, db_session):
+    dam = await animal(db_session, "RETAGGED")
+    cycle = await pregnant_cycle(db_session, dam, service=date(2026, 3, 1), expected=date(2026, 12, 9))
+    log = await make_daily_log(db_session, FARM_ID, date(2026, 12, 1))
+    r = await post_event(client, log, event_type="abortion", species="cattle", count=1, is_stock_event=False,
+                         abortion_stage="late")
+    assert r.status_code == 200, r.text
+    todo = (await client.get("/api/animals/to-tag", headers=auth("viewer"))).json()
+    [row] = todo["pending_abortions"]
+    assert row["event_id"] == r.json()["id"] and todo["abortion_retag_days"] == 30
+    assert (await fresh(db_session, ReproductiveCycle, cycle.id)).status == CS.PREGNANT
+    # Adding her (new) tag to the event closes the cycle in the same save.
+    bad = await client.put(f"/api/events/{row['event_id']}", json={"mother_tag": "NOPE"}, headers=auth("data_entry"))
+    assert bad.status_code == 422
+    ok = await client.put(f"/api/events/{row['event_id']}", json={"mother_tag": "retagged"}, headers=auth("data_entry"))
+    assert ok.status_code == 200, ok.text
+    c = await fresh(db_session, ReproductiveCycle, cycle.id)
+    assert (c.status, c.actual_calving_date, c.abortion_stage) == (CS.ABORTED, date(2026, 12, 1), AbortionStage.LATE)
+    assert (await client.get("/api/animals/to-tag", headers=auth("viewer"))).json()["pending_abortions"] == []
+
+
+async def test_change_log_requires_a_user(db_session):
+    from services.cycle_outcome import log_change
+    with pytest.raises(ValueError):
+        log_change(db_session, 1, 1, None, {}, user_id=None, source="bulk")
+
+
+async def test_csv_optional_columns_stillbirth_and_temp_calf(client, db_session):
+    still = await animal(db_session, "STILL")
+    temp = await animal(db_session, "TEMPMUM")
+    bad = await animal(db_session, "BADROW")
+    c_still, c_temp, _ = [await pregnant_cycle(db_session, x) for x in (still, temp, bad)]
+    csv_text = ("dam_tag,result,date,calf_tag,note,outcome,abortion_stage,calf_sex,calf_temp\n"
+                "STILL,CALVED,2025-10-21,,,stillbirth,,,\n"
+                "TEMPMUM,CALVED,2025-10-22,,,,,male,yes\n"
+                "BADROW,CALVED,2025-10-23,,,twins,,,maybe\n")
+    r = await client.post("/api/cycle-outcomes/csv-preview", headers=auth("admin"),
+                          files={"file": ("c.csv", csv_text.encode(), "text/csv")})
+    body = r.json()
+    assert (body["matched"], body["unmatched"]) == (2, 1), body
+    rows = {x["dam_tag"]: x for x in body["rows"]}
+    assert (rows["STILL"]["outcome"], rows["TEMPMUM"]["outcome"]) == ("STILLBIRTH", "LIVE_CALF")
+    assert (rows["TEMPMUM"]["calf_temp"], rows["TEMPMUM"]["calf_sex"]) == (True, "male")
+    assert len(rows["BADROW"]["problems"]) == 2  # bad outcome, bad calf_temp
+    items = [dict(cycle_id=x["cycle_id"], result=x["result"], event_date=x["date"], outcome=x["outcome"],
+                  calf_temp=x["calf_temp"], calf_sex=x["calf_sex"]) for x in body["rows"] if x["status"] == "matched"]
+    saved = await client.post("/api/cycle-outcomes/apply", headers=auth("admin"), json={"source": "csv", "items": items})
+    assert saved.json()["failed"] == [], saved.text
+    assert (await fresh(db_session, ReproductiveCycle, c_still.id)).calving_outcome == CalvingOutcome.STILLBIRTH
+    c = await fresh(db_session, ReproductiveCycle, c_temp.id)
+    calf = await db_session.get(Animal, c.calf_animal_id)
+    assert (calf.is_temp_tag, calf.sex, calf.dam_id) == (True, AnimalSex.MALE, temp.id)
+
+
+async def test_abortion_backfill_is_idempotent(db_session):
+    from services.abortion_backfill import backfill_abortions
+    open_dam = await animal(db_session, "OPENCYC")
+    late = await animal(db_session, "LATECYC")
+    solo = await animal(db_session, "SOLO")
+    c_open = await pregnant_cycle(db_session, open_dam, service=date(2025, 1, 10))
+    c_late = await pregnant_cycle(db_session, late, service=date(2025, 9, 1))  # started after the abortion
+    log = await make_daily_log(db_session, FARM_ID, date(2025, 6, 1))
+    # Past events saved before strict closes existed (written directly, as the old code did).
+    db_session.add_all([
+        Event(daily_log_id=log, event_type=EventType.ABORTION, species=CATTLE, count=1, is_stock_event=False,
+              mother_tag="OPENCYC", abortion_stage=AbortionStage.MID),
+        Event(daily_log_id=log, event_type=EventType.ABORTION, species=CATTLE, count=1, is_stock_event=False,
+              animal_tags="LATECYC"),
+        Event(daily_log_id=log, event_type=EventType.ABORTION, species=CATTLE, count=2, is_stock_event=False),
+        Event(daily_log_id=log, event_type=EventType.ABORTION, species=CATTLE, count=1, is_stock_event=False,
+              mother_tag="WHO"),
+        ReproductiveEvent(animal_id=solo.id, event_type=ReproductiveEventType.ABORTION, event_date=date(2025, 7, 1)),
+        ReproductiveEvent(animal_id=open_dam.id, event_type=ReproductiveEventType.ABORTION, event_date=date(2025, 6, 1)),
+    ])
+    await db_session.commit()
+    first = await backfill_abortions(db_session)
+    await db_session.commit()
+    assert (first["closed"], first["created"], first["skipped"]) == (1, 2, 3), first
+    assert first["skipped_reasons"] == {"no dam tag (untagged abortion)": 1, "dam tag not registered": 1,
+                                        "already recorded on that date": 1}
+    c = await fresh(db_session, ReproductiveCycle, c_open.id)
+    assert (c.status, c.actual_calving_date, c.abortion_stage) == (CS.ABORTED, date(2025, 6, 1), AbortionStage.MID)
+    assert (await fresh(db_session, ReproductiveCycle, c_late.id)).status == CS.PREGNANT
+    created = (await db_session.execute(select(ReproductiveCycle).where(
+        ReproductiveCycle.source == "BACKFILL"))).scalars().all()
+    assert sorted(x.animal_id for x in created) == sorted([late.id, solo.id])
+    logs = (await db_session.execute(select(ReproductiveCycleChange))).scalars().all()
+    system = await db_session.scalar(select(User).where(User.phone == "system"))
+    assert system.is_active is False and {x.changed_by for x in logs} == {system.id}
+    assert {x.source for x in logs} == {"BACKFILL"}
+
+    second = await backfill_abortions(db_session)
+    await db_session.commit()
+    assert (second["closed"], second["created"]) == (0, 0) and second["skipped"] == 6
+    assert len((await db_session.execute(select(ReproductiveCycleChange))).scalars().all()) == len(logs)

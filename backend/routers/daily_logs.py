@@ -12,6 +12,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
+from services.cycle_outcome import close_daily_abortion, resolve_abortion_dams, revert_source
 from services.animal_sync import _event_snapshot, _replay_daily_reproduction, _restore_after_rollback, _reverse_animal_sync, _sync_animals_from_event
 from services.births import save_daily_birth, invalid
 from services.mortality import _validate_death_cause
@@ -19,6 +20,21 @@ from services.stock import apply_event_to_stock, check_stock_availability, rever
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _close_abortion(db, event, log, user_id):
+    """Strict: resolve the abortion's dam(s) and close their open cycle before the event commits.
+
+    422 when a named tag is not one registered female; an untagged abortion (dam pending) closes
+    nothing and is listed on the To tag page until her tag is added.
+    """
+    try:
+        dams = await resolve_abortion_dams(db, event_id=event.id, species=event.species, mother_tag=event.mother_tag,
+                                           animal_tags=event.animal_tags, location_id=log.location_id)
+        await close_daily_abortion(db, event, log.log_date, dams, user_id=user_id)
+    except HTTPException:
+        await db.rollback()  # never keep the event (or its log) with the cycle left open
+        raise
 
 # ==================== DAILY LOG ROUTES ====================
 @router.get("/daily-logs", response_model=Union[List[DailyLogResponse], DailyLogPage])
@@ -288,6 +304,8 @@ async def create_daily_log(
 
         if event.event_type == EventType.BIRTH:
             await save_daily_birth(db, event, daily_log, current_user.id, event_data)
+        elif event.event_type == EventType.ABORTION:
+            await _close_abortion(db, event, daily_log, current_user.id)
         created_events.append(event)
 
         # Update stock levels
@@ -412,6 +430,8 @@ async def add_event_to_daily_log(
 
     if event.event_type == EventType.BIRTH:
         await save_daily_birth(db, event, log, current_user.id, event_data)
+    elif event.event_type == EventType.ABORTION:
+        await _close_abortion(db, event, log, current_user.id)
 
     # Update stock levels
     if event_data.is_stock_event:
@@ -635,6 +655,15 @@ async def update_event(
             detail=f"Fields not applicable to {effective_type.value} event: {', '.join(sorted(_rejected))}"
         )
 
+    # An abortion's cycle close is strict: check the dam(s) before anything is changed or committed.
+    old_type = event.event_type
+    if effective_type == EventType.ABORTION:
+        await resolve_abortion_dams(
+            db, event_id=event.id, species=data.species or event.species, location_id=location_id,
+            mother_tag=data.mother_tag if data.mother_tag is not None else (
+                event.mother_tag if old_type == EventType.ABORTION else None),
+            animal_tags=data.animal_tags if data.animal_tags is not None else event.animal_tags)
+
     # Undo the OLD event's animal-register effects (best-effort, own commit, before any stock change)
     daily_log = event.daily_log
     sync_warnings: List[str] = await _reverse_animal_sync(
@@ -741,6 +770,12 @@ async def update_event(
         )
         await apply_event_to_stock(db, location_id, new_event_data)
 
+    # Cycle close/undo commits with the event update (strict, not best-effort).
+    if old_type == EventType.ABORTION:
+        await revert_source(db, f"event:{event.id}", user_id=current_user.id)
+    if event.event_type == EventType.ABORTION:
+        await _close_abortion(db, event, daily_log, current_user.id)
+
     await db.commit()
 
     # Re-apply the NEW event to the animal register (best-effort, after the stock commit)
@@ -832,6 +867,9 @@ async def delete_event(
         )
         await reverse_event_stock(db, location_id, event_data)
     
+    if event.event_type == EventType.ABORTION:
+        # Undo the cycle close in the same transaction as the delete.
+        await revert_source(db, f"event:{event.id}", user_id=current_user.id)
     await db.delete(event)
     
     # Update daily log has_events flag

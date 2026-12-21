@@ -10,7 +10,9 @@ Result of a cycle (cycle_result):
 """
 import csv
 import io
+import os
 import re
+import secrets
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable, List, Optional
 
@@ -18,13 +20,16 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 
 from models import (AbortionStage, Animal, AnimalSex, CalvingOutcome, Location, PDResult, ReproductiveCycle,
-                    ReproductiveCycleChange, ReproductiveCycleStatus, SpeciesType)
+                    ReproductiveCycleChange, ReproductiveCycleStatus, SpeciesType, User, UserRole)
 from services.tag_search import tag_match
 
 CALVED, ABORTED, OPEN, UNKNOWN, IN_PROGRESS = "CALVED", "ABORTED", "OPEN", "UNKNOWN", "IN_PROGRESS"
 SET_RESULTS = (CALVED, ABORTED, OPEN, UNKNOWN)
 GESTATION_DAYS = {SpeciesType.CATTLE: 283, SpeciesType.SHEEP: 150, SpeciesType.GOAT: 150}
 STALE_PD_MONTHS = 10
+# Days to retag a dam whose tag fell off and add her tag to the untagged abortion (To tag page).
+ABORTION_RETAG_DAYS = int(os.environ.get("ABORTION_RETAG_DAYS", "30"))
+SYSTEM_USER_PHONE = "system"
 CALVED_OUTCOMES = (CalvingOutcome.LIVE_CALF, CalvingOutcome.STILLBIRTH,
                    CalvingOutcome.ASSISTED_LIVE, CalvingOutcome.ASSISTED_DEAD)
 _TRACKED = ("status", "closed_result", "actual_calving_date", "calving_outcome", "abortion_stage",
@@ -143,9 +148,23 @@ def _restore(cycle, values: dict) -> None:
 
 
 def log_change(db, cycle_id, animal_id, before, after, *, user_id, source, source_ref=None, note=None):
+    if user_id is None:
+        raise ValueError("A cycle change needs a user (use system_user_id for jobs).")
     db.add(ReproductiveCycleChange(cycle_id=cycle_id, animal_id=animal_id, changed_by=user_id,
                                    source=source, source_ref=source_ref, before=before, after=after,
                                    note=note))
+
+
+async def system_user_id(db) -> int:
+    """The named user for automated jobs: inactive, random password, so it can never log in."""
+    from auth import get_password_hash
+    user = await db.scalar(select(User).where(User.phone == SYSTEM_USER_PHONE))
+    if user is None:
+        user = User(phone=SYSTEM_USER_PHONE, name="System (automated jobs)", role=UserRole.VIEWER,
+                    is_active=False, password_hash=get_password_hash(secrets.token_urlsafe(32)))
+        db.add(user)
+        await db.flush()
+    return user.id
 
 
 # ---------- abortions ----------
@@ -182,7 +201,7 @@ async def close_aborted(db, dam, day: date, stage, *, user_id, source, source_re
     return cycle
 
 
-async def revert_source(db, source_ref: str, *, user_id=None) -> List[int]:
+async def revert_source(db, source_ref: str, *, user_id) -> List[int]:
     """Undo the cycle changes made by one source (e.g. a deleted daily-log abortion).
 
     A cycle edited since that change is left alone. Returns the affected animal ids.
@@ -210,6 +229,53 @@ async def revert_source(db, source_ref: str, *, user_id=None) -> List[int]:
         affected.append(row.animal_id)
     await db.flush()
     return affected
+
+
+def abortion_tags(mother_tag, animal_tags):
+    """(tags, role): the mother tags, else the animal tags; ([], None) for an untagged abortion."""
+    from services.animal_sync import _split_tags
+    mothers = _split_tags(mother_tag)
+    if mothers:
+        return mothers, "mother"
+    subjects = _split_tags(animal_tags)
+    return (subjects, "subject") if subjects else ([], None)
+
+
+async def resolve_abortion_dams(db, *, event_id, species, mother_tag, animal_tags, location_id) -> List:
+    """Strict: every tag named on a daily-log abortion must be one registered female, else 422.
+
+    An abortion with no tag at all returns [] (dam pending: retag her within ABORTION_RETAG_DAYS
+    and add her tag to the event).
+    """
+    from services.animal_sync import _linked_animal
+    tags, role = abortion_tags(mother_tag, animal_tags)
+    dams = []
+    for tag in tags:
+        try:
+            # Same lookup as the daily-log link sync (event link, exact tag preferring this farm).
+            animal = await _linked_animal(db, event_id, tag, species, location_id, role)
+            if animal is None:  # retagged dam: match her identifiers too
+                found = await tag_match(db, tag, [Animal.species == species, Animal.sex == AnimalSex.FEMALE])
+                if len(found) > 1:
+                    raise ValueError(tag)
+                animal = await db.get(Animal, next(iter(found))) if found else None
+        except ValueError:
+            invalid(f"Tag {tag} matches several animals. Use her unique tag.")
+        if animal is None:
+            invalid(f"Tag {tag}: no registered animal. If her tag fell off, leave the tag blank, "
+                    f"retag her within {ABORTION_RETAG_DAYS} days and add the new tag to this abortion.")
+        if animal.sex != AnimalSex.FEMALE:
+            invalid(f"Tag {tag} is not a female; an abortion needs the dam's tag.")
+        if animal.id not in {d.id for d in dams}:
+            dams.append(animal)
+    return dams
+
+
+async def close_daily_abortion(db, event, day, dams, *, user_id) -> None:
+    """Close each dam's open cycle for a daily-log abortion, in the caller's transaction."""
+    for dam in dams:
+        await close_aborted(db, dam, day, event.abortion_stage, user_id=user_id,
+                            source="daily_log", source_ref=f"event:{event.id}")
 
 
 # ---------- bulk close ----------
@@ -362,7 +428,10 @@ async def close_candidates(db, *, farm_id=None, species=None, today=None) -> Lis
 
 # ---------- CSV ----------
 
-CSV_COLUMNS = ("dam_tag", "result", "date", "calf_tag", "note")
+CSV_COLUMNS = ("dam_tag", "result", "date", "calf_tag", "note", "outcome", "abortion_stage", "calf_sex", "calf_temp")
+_OUTCOME_NAMES = {o.name for o in CALVED_OUTCOMES}
+_STAGES = {s.value for s in AbortionStage}
+_YES, _NO = {"yes", "y", "true", "1"}, {"", "no", "n", "false", "0"}
 _DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y")
 
 
@@ -382,7 +451,12 @@ def _clean_tag(text: str) -> str:
 
 
 async def preview_csv(db, raw: bytes, *, farm_id=None, species=None) -> dict:
-    """Match each CSV row to a dam and her in-progress cycle; nothing is saved."""
+    """Match each CSV row to a dam and her in-progress cycle and check every value; nothing is saved.
+
+    Required columns dam_tag, result; optional date, calf_tag, note, outcome (default LIVE_CALF),
+    abortion_stage, calf_sex, calf_temp (yes = register a temp-tag calf when calf_tag is blank).
+    A calf_tag that is not registered is accepted only with calf_sex (the calf is then registered).
+    """
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -399,25 +473,57 @@ async def preview_csv(db, raw: bytes, *, farm_id=None, species=None) -> dict:
         if len(rows) >= 2000:
             invalid("At most 2000 rows per file.")
         get = lambda key: (raw_row.get(key) or "").strip()  # noqa: E731
-        dam_tag, result, day_text = _clean_tag(get("dam_tag")), get("result").upper().replace(" ", "_"), get("date")
-        calf_tag, note = _clean_tag(get("calf_tag")), get("note")
-        if not any((dam_tag, result, day_text, calf_tag, note)):
+        values = {key: get(key) for key in CSV_COLUMNS}
+        if not any(values.values()):
             continue
+        dam_tag, calf_tag = _clean_tag(values["dam_tag"]), _clean_tag(values["calf_tag"])
+        result = values["result"].upper().replace(" ", "_")
         problems = []
-        row = dict(row=number, dam_tag=dam_tag, result=result, date=day_text, calf_tag=calf_tag, note=note,
-                   dam_id=None, cycle_id=None, calf_id=None, problems=problems)
+        row = dict(row=number, dam_tag=dam_tag, result=result, date=values["date"], calf_tag=calf_tag,
+                   note=values["note"], outcome=None, abortion_stage=None, calf_sex=None, calf_temp=False,
+                   dam_id=None, cycle_id=None, calf_id=None, new_calf=False, problems=problems)
         if result not in SET_RESULTS:
             problems.append("Result must be CALVED, ABORTED, OPEN or UNKNOWN.")
-        day = _parse_day(day_text) if day_text else None
-        if day_text and day is None:
+        day = _parse_day(values["date"]) if values["date"] else None
+        if values["date"] and day is None:
             problems.append("Date not understood; use YYYY-MM-DD.")
         elif day is None and result in (CALVED, ABORTED):
             problems.append("A date is required for CALVED and ABORTED.")
         elif day is not None and day > today:
             problems.append("Date is in the future.")
-        row["date"] = day.isoformat() if day else day_text
-        if calf_tag and result != CALVED:
-            problems.append("A calf tag is only used with CALVED.")
+        row["date"] = day.isoformat() if day else values["date"]
+
+        outcome = values["outcome"].upper().replace(" ", "_")
+        if outcome and outcome not in _OUTCOME_NAMES:
+            problems.append("Outcome must be LIVE_CALF, STILLBIRTH, ASSISTED_LIVE or ASSISTED_DEAD.")
+        elif outcome and result != CALVED:
+            problems.append("An outcome is only used with CALVED.")
+        row["outcome"] = (outcome or "LIVE_CALF") if result == CALVED else (outcome or None)
+        stage = values["abortion_stage"].lower()
+        if stage and stage not in _STAGES:
+            problems.append("abortion_stage must be early, mid or late.")
+        elif stage and result != ABORTED:
+            problems.append("An abortion stage is only used with ABORTED.")
+        row["abortion_stage"] = stage or None
+        sex = values["calf_sex"].lower()
+        if sex and sex not in ("male", "female"):
+            problems.append("calf_sex must be male or female.")
+        row["calf_sex"] = sex or None
+        temp = values["calf_temp"].lower()
+        if temp not in _YES | _NO:
+            problems.append("calf_temp must be yes or no.")
+        row["calf_temp"] = temp in _YES
+        wants_calf = bool(calf_tag) or row["calf_temp"]
+        if wants_calf and result != CALVED:
+            problems.append("A calf is only used with CALVED.")
+        if row["calf_temp"] and calf_tag:
+            problems.append("Use calf_temp only when calf_tag is blank.")
+        if wants_calf and result == CALVED and row["outcome"] not in ("LIVE_CALF", "ASSISTED_LIVE"):
+            problems.append("A calf tag or temp calf needs a live outcome.")
+        if row["calf_temp"] and not row["calf_sex"]:
+            problems.append("calf_sex is required for a temp-tag calf.")
+
+        dam = None
         if not dam_tag:
             problems.append("Dam tag is empty.")
         else:
@@ -444,16 +550,18 @@ async def preview_csv(db, raw: bytes, *, farm_id=None, species=None) -> dict:
                     row["cycle_id"] = cycle.id
                     if day and cycle.service_date and day < cycle.service_date:
                         problems.append("Date is before the service date.")
-                if calf_tag and result == CALVED:
-                    calf = None
-                    try:
-                        calf = await _find_calf(db, calf_tag, dam.species)
-                    except HTTPException as exc:
-                        problems.append(exc.detail)
-                    if calf is None and not problems:
-                        problems.append("Calf tag not registered; leave it blank or register the calf first.")
-                    elif calf is not None:
-                        row["calf_id"] = calf.id
+        if dam is not None and calf_tag and result == CALVED:
+            try:
+                calf = await _find_calf(db, calf_tag, dam.species)
+            except HTTPException as exc:
+                problems.append(exc.detail)
+                calf = False
+            if calf:
+                row["calf_id"] = calf.id
+            elif calf is None and row["calf_sex"]:
+                row["new_calf"] = True
+            elif calf is None:
+                problems.append("Calf tag not registered: add calf_sex to register it, or leave it blank.")
         row["status"] = "unmatched" if problems else "matched"
         rows.append(row)
     matched = sum(r["status"] == "matched" for r in rows)

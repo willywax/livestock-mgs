@@ -337,9 +337,10 @@ async def test_abortions_report_includes_daily_log_and_standalone(client, db_ses
     r = await post_event(client, herd_log, event_type="abortion", species="goat", count=2, is_stock_event=False,
                          abortion_stage="early")  # aggregate: no animal tags at all
     assert r.status_code == 200, r.text
-    r = await post_event(client, log, event_type="abortion", species="cattle", count=1, is_stock_event=False,
-                         animal_tags="later-cow")  # dam not registered yet: no link
-    assert r.status_code == 200, r.text
+    # Legacy row from before strict abortion closes: dam not registered yet, so no link.
+    db_session.add(Event(daily_log_id=log, event_type=EventType.ABORTION, species=SpeciesType.CATTLE, count=1,
+                         is_stock_event=False, animal_tags="later-cow"))
+    await db_session.commit()
     later = await animal(db_session, "LATER-COW")
     solo = await animal(db_session, "SOLO", species=SpeciesType.SHEEP)
     db_session.add_all([

@@ -410,6 +410,7 @@ async def test_list_animals_temp_filter(client, db_session):
 
 async def test_edit_abortion_event_stage_and_mother_tag(client, db_session):
     log, koo = await _setup(db_session)
+    await _mk_animal(client, "M-1", koo)  # a named dam must be registered (strict abortion close)
     ev = (await post_event(client, log, event_type="abortion", species="cattle", count=1,
                            is_stock_event=False, abortion_stage="early")).json()
     r = await client.put(f"/api/events/{ev['id']}", json={"abortion_stage": "late", "mother_tag": "M-1"},

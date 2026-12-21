@@ -14,3 +14,8 @@ Cycles stayed PREGNANT or SERVED for good when a daily-log or Reproduction-page 
 
 ## Consequences
 Apply `backend/migrations/add_cycle_outcome.sql` on the test DB first. Abortions already recorded are not applied to old cycles retroactively. Limitations: docs/KNOWN_ISSUES.md "Cycle results and closing old cycles".
+
+## Amendment 2026-12-22
+- The abortion close is no longer best-effort: it runs in the event's own transaction (daily-log create/edit/delete, Reproduction page). A named dam that is not one registered female is a 422 and nothing is saved. An untagged abortion (tag fell off) saves as dam pending; the To tag page lists it with a 30-day retag window (`ABORTION_RETAG_DAYS`), and adding her tag closes the cycle.
+- Every change-log row has a user; jobs use the inactive "system" user.
+- `scripts/backfill_abortions.py` applies past abortions (source BACKFILL), idempotent, dry run by default.

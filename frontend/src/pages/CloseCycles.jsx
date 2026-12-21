@@ -132,7 +132,8 @@ export default function CloseCycles() {
   const saveCsv = async () => {
     const items = preview.rows.filter((r) => r.status === 'matched').map((r) => ({
       cycle_id: r.cycle_id, result: r.result, event_date: r.date || null,
-      calf_tag: r.calf_tag || null, note: r.note || null,
+      outcome: r.result === 'CALVED' ? r.outcome : null, abortion_stage: r.abortion_stage || null,
+      calf_tag: r.calf_tag || null, calf_temp: !!r.calf_temp, calf_sex: r.calf_sex || null, note: r.note || null,
     }));
     if (!items.length) return;
     setSaving(true);
@@ -271,8 +272,10 @@ export default function CloseCycles() {
         <CardContent className="p-4 space-y-3">
           <h2 className="font-heading text-xl font-semibold">Upload CSV</h2>
           <p className="text-sm text-muted-foreground">
-            Columns: <code>dam_tag, result, date, calf_tag, note</code>. Result is CALVED, ABORTED, OPEN or UNKNOWN;
-            date (YYYY-MM-DD) is needed for CALVED and ABORTED; calf_tag must be a registered animal.
+            Columns: <code>dam_tag, result, date, calf_tag, note</code>, optional <code>outcome, abortion_stage, calf_sex, calf_temp</code>.
+            Result is CALVED, ABORTED, OPEN or UNKNOWN; date (YYYY-MM-DD) is needed for CALVED and ABORTED.
+            Outcome LIVE_CALF (default), STILLBIRTH, ASSISTED_LIVE or ASSISTED_DEAD; abortion_stage early, mid or late.
+            A calf_tag not yet registered needs calf_sex; calf_temp = yes registers a temp-tag calf (calf_tag blank, calf_sex needed).
             The farm and species filters above also apply to the file.
           </p>
           <div className="flex flex-wrap items-center gap-2">
@@ -292,7 +295,8 @@ export default function CloseCycles() {
                   <TableHeader>
                     <TableRow>
                       <TableHead>Row</TableHead><TableHead>Dam tag</TableHead><TableHead>Result</TableHead>
-                      <TableHead>Date</TableHead><TableHead>Calf tag</TableHead><TableHead>Note</TableHead><TableHead>Status</TableHead>
+                      <TableHead>Date</TableHead><TableHead>Outcome / stage</TableHead><TableHead>Calf</TableHead>
+                      <TableHead>Note</TableHead><TableHead>Status</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -302,7 +306,11 @@ export default function CloseCycles() {
                         <TableCell>{r.dam_id ? <Link to={`/animals/${r.dam_id}`} className="text-primary underline underline-offset-2">{r.dam_tag}</Link> : r.dam_tag || '—'}</TableCell>
                         <TableCell>{r.result || '—'}</TableCell>
                         <TableCell>{r.date || '—'}</TableCell>
-                        <TableCell>{r.calf_tag || '—'}</TableCell>
+                        <TableCell>{r.result === 'CALVED' ? r.outcome : r.abortion_stage || '—'}</TableCell>
+                        <TableCell>
+                          {r.calf_temp ? `temp tag${r.calf_sex ? `, ${r.calf_sex}` : ''}`
+                            : r.calf_tag ? `${r.calf_tag}${r.new_calf ? ` (new${r.calf_sex ? `, ${r.calf_sex}` : ''})` : ''}` : '—'}
+                        </TableCell>
                         <TableCell className="max-w-xs truncate">{r.note || '—'}</TableCell>
                         <TableCell>{r.status === 'matched' ? 'Matched' : r.problems.join(' ')}</TableCell>
                       </TableRow>
