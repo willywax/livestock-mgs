@@ -174,6 +174,7 @@ from schemas.mortality import (  # noqa: F401
     MortalityTargetUpdate,
     MortalityTargetResponse,
     HerdOpeningRow,
+    CloseYearResult,
 )
 from schemas.transitions import (  # noqa: F401
     BulkConfirmRequest,

@@ -150,6 +150,9 @@ class MortalityReportResponse(BaseModel):
     last_year_as_of: Optional[date] = None
     bucket: Optional[str] = None
     herd_opening_source: Optional[str] = None  # opening_balance | reconstructed | mixed | none
+    opening_source: Optional[str] = None  # "saved" | "computed (not saved)" (this year's 1 Jan head)
+    stale: Optional[bool] = None  # saved 1 Jan rows of this year or last year need an admin rebuild
+    stale_years: List[int] = []
     categories: List[MortalityCategoryKey] = []
     series: List[MortalitySeriesBucket] = []
     by_category: List[MortalityCategoryRow] = []
@@ -188,6 +191,12 @@ class MortalityTargetResponse(MortalityTargetCreate):
     updated_at: Optional[datetime]
 
 
+class CloseYearResult(BaseModel):
+    year: int
+    status: str  # saved | already_saved | nothing_to_save
+    rows: int
+
+
 class HerdOpeningRow(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     year: int
@@ -197,3 +206,4 @@ class HerdOpeningRow(BaseModel):
     head: int
     source: str
     computed_at: Optional[datetime] = None
+    stale: Optional[bool] = False

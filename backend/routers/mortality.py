@@ -1,14 +1,16 @@
-"""Death causes, mortality thresholds and the mortality report."""
+"""Death causes, mortality thresholds, the mortality report, targets and the 1 Jan head."""
+import logging
 from datetime import date
 from decimal import Decimal
 from typing import List, Optional
 
 from auth import require_roles
+from internal_auth import require_scheduler_service_account
 from database import get_db
 from fastapi import APIRouter, Depends, HTTPException
 from models import Category, DailyLog, DeathCause, Event, EventType, HerdOpening, Location, MortalityTarget, MortalityThreshold, SpeciesType, User, UserRole
 from schemas import (
-    DeathCauseCreate, DeathCauseResponse, DeathCauseUpdate, HerdOpeningRow, MortalityReportResponse,
+    CloseYearResult, DeathCauseCreate, DeathCauseResponse, DeathCauseUpdate, HerdOpeningRow, MortalityReportResponse,
     MortalityTargetCreate, MortalityTargetResponse, MortalityTargetUpdate, MortalityThresholdResponse,
     MortalityThresholdUpdate,
 )
@@ -17,11 +19,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.common import _ANY_ROLE
-from services.herd_opening import rebuild_herd_opening
+from services.herd_opening import close_year, eat_today, rebuild_herd_opening
 from services.mortality_analytics import year_analytics
 from services.stock_snapshot import build_stock_snapshot
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # ---------- Structured mortality ----------
 
@@ -141,8 +144,8 @@ async def mortality_report(
     current_user: User = Depends(require_roles(*_ANY_ROLE)),
 ):
     """Mortality report. date_from/date_to drive the original fields (unchanged); year/as_of drive the
-    calendar-year analytics added in decision 0016. `farm` is an alias of `location_id`."""
-    today = date.today()
+    calendar-year analytics added in decision 0016. `farm` is an alias of `location_id`. Never writes."""
+    today = eat_today()
     if farm is not None and location_id is not None and farm != location_id:
         raise HTTPException(status_code=400, detail="farm and location_id disagree")
     location_id = location_id if location_id is not None else farm
@@ -163,7 +166,7 @@ async def mortality_report(
     if date_from > date_to:
         raise HTTPException(status_code=400, detail="date_from must not be after date_to")
     analytics = await year_analytics(db, year=year, as_of=as_of, location_id=location_id, species=species,
-                                     category_id=category_id, bucket=bucket, user_id=current_user.id, today=today)
+                                     category_id=category_id, bucket=bucket)
     opening = await build_stock_snapshot(db, date_from, location_id)
     closing = await build_stock_snapshot(db, date_to, location_id)
     stocks = {}
@@ -337,7 +340,20 @@ async def rebuild_herd_opening_route(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles(UserRole.ADMIN)),
 ):
-    if year < 2000 or year > date.today().year:
+    if year < 2000 or year > eat_today().year:
         raise HTTPException(status_code=400, detail="year must be between 2000 and the current year")
     await rebuild_herd_opening(db, year, current_user.id)
     return await list_herd_opening(year, db, current_user)
+
+
+@router.post("/internal/herd-opening/close-year", response_model=CloseYearResult)
+async def close_year_job(
+    db: AsyncSession = Depends(get_db),
+    caller: str = Depends(require_scheduler_service_account),
+):
+    """Cloud Scheduler, 1 Jan 00:30 EAT (decision 0017): save the new year's 1 Jan head if not saved yet.
+    The year comes from the EAT clock. Existing rows are left untouched, so retries are harmless."""
+    year = eat_today().year
+    status, rows = await close_year(db, year)
+    logger.info("close-year job by %s: year %s %s (%s rows)", caller, year, status, rows)
+    return CloseYearResult(year=year, status=status, rows=rows)

@@ -156,25 +156,189 @@ async def test_year_close_opening_balance_overrides_reconstruction(client, db_se
     assert body["herd_opening_source"] == "opening_balance"
 
 
-async def test_herd_opening_saved_once_and_rebuilt_by_admin(client, db_session):
+async def test_report_computes_in_memory_until_admin_rebuild(client, db_session):
     c = await cats(db_session)
-    await report(client)
-    await report(client)
-    rows = (await db_session.execute(select(HerdOpening).where(HerdOpening.year == 2025))).scalars().all()
-    assert [(r.category_id, r.head, r.source) for r in rows] == [(c["Koo"], 50, "reconstructed")]
-    listed = await client.get("/api/herd-opening", headers=auth("viewer"), params={"year": 2025})
-    assert listed.json()[0]["head"] == 50
+    body = await report(client)
+    assert body["opening_source"] == "computed (not saved)" and body["stale"] is False
+    assert (await db_session.execute(select(func.count()).select_from(HerdOpening))).scalar_one() == 0
+    assert (await client.get("/api/herd-opening", headers=auth("viewer"), params={"year": 2025})).json() == []
 
-    await event(db_session, EventType.BOUGHT, date(2024, 9, 1), 3, c["Koo"])  # back-dated edit
-    assert row_for(await report(client), c["Koo"])["at_risk"] == 50  # saved rows are not recomputed
     for role in ("viewer", "data_entry"):
         assert (await client.post("/api/admin/herd-opening/2025/rebuild", headers=auth(role))).status_code == 403
     rebuilt = await client.post("/api/admin/herd-opening/2025/rebuild", headers=auth("admin"))
-    assert rebuilt.status_code == 200 and rebuilt.json()[0]["head"] == 53
-    assert row_for(await report(client), c["Koo"])["at_risk"] == 53
+    assert rebuilt.status_code == 200
+    assert [(r["category_id"], r["head"], r["source"], r["stale"]) for r in rebuilt.json()] == [
+        (c["Koo"], 50, "reconstructed", False)]
+    body = await report(client)
+    assert body["opening_source"] == "saved" and row_for(body, c["Koo"])["at_risk"] == 50
     count = (await db_session.execute(select(func.count()).select_from(HerdOpening)
                                       .where(HerdOpening.year == 2025))).scalar_one()
     assert count == 1
+
+
+async def test_get_never_writes(client, db_session, async_engine):
+    from sqlalchemy import event as sa_event
+    statements = []
+
+    def record(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement.lstrip().split()[0].upper())
+    c = await cats(db_session)
+    await event(db_session, EventType.DEATH, date(2025, 3, 1), 1, c["Koo"])
+    sa_event.listen(async_engine.sync_engine, "before_cursor_execute", record)
+    try:
+        await report(client)  # nothing saved yet: computed in memory
+        await client.get("/api/herd-opening", headers=auth("viewer"), params={"year": 2025})
+        sa_event.remove(async_engine.sync_engine, "before_cursor_execute", record)
+        assert statements and not {"INSERT", "UPDATE", "DELETE"} & set(statements), statements
+        await client.post("/api/admin/herd-opening/2025/rebuild", headers=auth("admin"))
+        statements.clear()
+        sa_event.listen(async_engine.sync_engine, "before_cursor_execute", record)
+        await report(client, as_of="2025-06-30", bucket="day")  # with saved rows
+        assert statements and not {"INSERT", "UPDATE", "DELETE"} & set(statements), statements
+    finally:
+        if sa_event.contains(async_engine.sync_engine, "before_cursor_execute", record):
+            sa_event.remove(async_engine.sync_engine, "before_cursor_execute", record)
+
+
+# ---------- stale ----------
+
+async def stale_years(db):
+    rows = (await db.execute(select(HerdOpening.year, HerdOpening.stale))).all()
+    return sorted({year for year, stale in rows if stale})
+
+
+async def rebuild(client, *years):
+    for year in years:
+        assert (await client.post(f"/api/admin/herd-opening/{year}/rebuild", headers=auth("admin"))).status_code == 200
+
+
+async def test_editing_back_dated_event_sets_stale_and_rebuild_clears_it(client, db_session):
+    from conftest import post_event
+    c = await cats(db_session)
+    old_log = await log_id(db_session, FARM_ID, date(2024, 9, 1))
+    new_log = await log_id(db_session, FARM_ID, date(2025, 2, 1))
+    await db_session.commit()
+    back = (await post_event(client, old_log, event_type="bought", species="cattle", category_id=c["Koo"], count=3)).json()
+    current = (await post_event(client, new_log, event_type="bought", species="cattle", category_id=c["Koo"], count=2)).json()
+    await rebuild(client, 2025)
+    assert await stale_years(db_session) == []
+
+    # An edit of an event dated in 2025 does not touch the 2025 opening.
+    assert (await client.put(f"/api/events/{current['id']}", json={"count": 4}, headers=auth("admin"))).status_code == 200
+    assert await stale_years(db_session) == []
+
+    assert (await client.put(f"/api/events/{back['id']}", json={"count": 5}, headers=auth("admin"))).status_code == 200
+    assert await stale_years(db_session) == [2025]
+    body = await report(client)
+    assert body["stale"] is True and body["stale_years"] == [2025]
+    assert row_for(body, c["Koo"])["at_risk"] == 50 + 3 + 4  # saved rows still used until the rebuild
+
+    await rebuild(client, 2025)
+    assert await stale_years(db_session) == []
+    body = await report(client)
+    assert body["stale"] is False and row_for(body, c["Koo"])["at_risk"] == 50 + 5 + 4
+
+
+async def test_create_delete_and_moved_log_set_stale(client, db_session):
+    from conftest import post_event
+    c = await cats(db_session)
+    await rebuild(client, 2024, 2025)
+    old_log = await log_id(db_session, FARM_ID, date(2024, 9, 1))
+    await db_session.commit()
+    assert await stale_years(db_session) == [2025]  # a new 2024 log changes the 2025 head's inputs
+    await rebuild(client, 2025)
+
+    created = (await post_event(client, old_log, event_type="death", species="cattle", category_id=c["Koo"], count=1)).json()
+    assert await stale_years(db_session) == [2025]
+    await rebuild(client, 2025)
+    assert (await client.delete(f"/api/events/{created['id']}", headers=auth("admin"))).status_code == 200
+    assert await stale_years(db_session) == [2025]
+    await rebuild(client, 2025)
+
+    # Moving a 2025 log back into 2023 affects the 2024 and 2025 openings.
+    log_2025 = await log_id(db_session, FARM_ID, date(2025, 3, 1))
+    await db_session.commit()
+    assert await stale_years(db_session) == []
+    moved = await client.put(f"/api/daily-logs/{log_2025}", json={"log_date": "2023-05-01"}, headers=auth("admin"))
+    assert moved.status_code == 200, moved.text
+    assert await stale_years(db_session) == [2024, 2025]
+
+
+async def test_year_close_opening_balance_after_save_sets_stale(client, db_session):
+    c = await cats(db_session)
+    await rebuild(client, 2025)
+    db_session.add(OpeningBalance(location_id=FARM_ID, species=CATTLE, category_id=c["Koo"],
+                                  count=44, period_start=date(2025, 1, 1)))
+    await db_session.commit()
+    assert await stale_years(db_session) == [2025]
+    body = await report(client)
+    assert body["stale"] is True and row_for(body, c["Koo"])["at_risk"] == 50  # GET does not rebuild
+    await rebuild(client, 2025)
+    body = await report(client)
+    assert row_for(body, c["Koo"])["at_risk"] == 44 and body["herd_opening_source"] == "opening_balance"
+
+
+async def test_register_transition_before_1_jan_sets_stale(client, db_session):
+    c = await cats(db_session)
+    await rebuild(client, 2025)
+    animal = Animal(tag_number="T1", species=CATTLE, category_id=c["Koo"], location_id=FARM_ID,
+                    sex=AnimalSex.FEMALE, acquisition_type=AnimalAcquisitionType.BORN, acquisition_date=date(2022, 1, 1))
+    db_session.add(animal)
+    await db_session.flush()
+    db_session.add(CategoryTransition(animal_id=animal.id, from_category_id=c["Koo"], to_category_id=c["Mitamba"],
+                                      transition_date=date(2025, 4, 1)))
+    await db_session.commit()
+    assert await stale_years(db_session) == []
+    db_session.add(CategoryTransition(animal_id=animal.id, from_category_id=c["Mitamba"], to_category_id=c["Koo"],
+                                      transition_date=date(2024, 4, 1)))
+    await db_session.commit()
+    assert await stale_years(db_session) == [2025]
+
+
+# ---------- close-year job ----------
+
+async def test_close_year_job_auth_and_idempotent(client, db_session, monkeypatch):
+    import internal_auth
+    import routers.mortality as mortality_router
+    url = "/api/internal/herd-opening/close-year"
+    monkeypatch.delenv("INTERNAL_JOB_AUDIENCE", raising=False)
+    monkeypatch.delenv("INTERNAL_JOB_SERVICE_ACCOUNTS", raising=False)
+    assert (await client.post(url)).status_code == 503
+    monkeypatch.setenv("INTERNAL_JOB_AUDIENCE", "https://backend.example")
+    monkeypatch.setenv("INTERNAL_JOB_SERVICE_ACCOUNTS", "scheduler@proj.iam.gserviceaccount.com")
+    assert (await client.post(url)).status_code == 401
+    # A user JWT is not an OIDC token from Google.
+    assert (await client.post(url, headers=auth("admin"))).status_code == 401
+
+    def fake_verify(token, audience):
+        assert audience == "https://backend.example"
+        if token == "bad":
+            raise ValueError("bad signature")
+        return {"email": token, "email_verified": True}
+    monkeypatch.setattr(internal_auth, "_verify_token", fake_verify)
+    bearer = {"Authorization": "Bearer scheduler@proj.iam.gserviceaccount.com"}
+    assert (await client.post(url, headers={"Authorization": "Bearer bad"})).status_code == 401
+    assert (await client.post(url, headers={"Authorization": "Bearer other@proj.iam.gserviceaccount.com"})).status_code == 403
+
+    monkeypatch.setattr(mortality_router, "eat_today", lambda: date(2025, 1, 1))
+    first = await client.post(url, headers=bearer)
+    assert first.status_code == 200 and first.json() == {"year": 2025, "status": "saved", "rows": 1}
+    again = await client.post(url, headers=bearer)
+    assert again.json() == {"year": 2025, "status": "already_saved", "rows": 1}
+    assert (await report(client))["opening_source"] == "saved"
+
+
+async def test_eat_today_is_ahead_of_utc_late_on_31_december(monkeypatch):
+    import services.herd_opening as herd_opening
+    from datetime import datetime as real_datetime
+
+    class FakeDatetime(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            utc = real_datetime(2025, 12, 31, 21, 30, tzinfo=timezone.utc)  # Cloud Scheduler 00:30 EAT
+            return utc.astimezone(tz) if tz else utc
+    monkeypatch.setattr(herd_opening, "datetime", FakeDatetime)
+    assert herd_opening.eat_today() == date(2026, 1, 1)
 
 
 # ---------- insights ----------
@@ -311,7 +475,7 @@ async def test_targets_crud_permissions_and_use(client, db_session):
 
 
 async def test_second_first_save_is_skipped_not_an_error(db_session):
-    """Stands in for two concurrent first requests: the loser's insert is skipped (ON CONFLICT DO NOTHING)."""
+    """Stands in for two concurrent saves (job retry + rebuild): the loser's insert is skipped (ON CONFLICT DO NOTHING)."""
     from services.herd_opening import _save, reconstruct_opening
     computed = await reconstruct_opening(db_session, 2025)
     await _save(db_session, 2025, computed, None)
@@ -333,12 +497,26 @@ async def test_check_script_collect_matches_stock(db_session):
     assert later == []
 
 
-async def test_year_close_entered_after_saved_rows_wins(client, db_session):
+async def test_snapshots_at_matches_build_stock_snapshot(db_session):
+    """The column-based snapshot used for the 1 Jan rebuild must agree with the shared one."""
+    from services.herd_opening import snapshots_at
+    from services.stock_snapshot import build_stock_snapshot
     c = await cats(db_session)
-    assert row_for(await report(client), c["Koo"])["at_risk"] == 50  # saves reconstructed rows
-    db_session.add(OpeningBalance(location_id=FARM_ID, species=CATTLE, category_id=c["Koo"],
-                                  count=44, period_start=date(2025, 1, 1)))
+    farm_b = await make_location(db_session, "Farm B")
+    await event(db_session, EventType.BIRTH, date(2024, 2, 1), 6, c["Ndama Jike"])
+    await event(db_session, EventType.BIRTH, date(2024, 2, 2), 0, offspring=[
+        {"category_id": c["Ndama Jike"], "outcome": "LIVE"}, {"category_id": c["Ndama Jike"], "outcome": "STILLBIRTH"}])
+    await event(db_session, EventType.TRANSFER, date(2024, 3, 1), 4, c["Koo"], from_location_id=FARM_ID, to_location_id=farm_b)
+    await event(db_session, EventType.CATEGORY_CHANGE, date(2024, 4, 1), 2,
+                from_category_id=c["Ndama Jike"], to_category_id=c["Achishwa Jike"])
+    await event(db_session, EventType.DEATH, date(2024, 5, 1), 1, c["Koo"], location=farm_b)
+    await event(db_session, EventType.SOLD, date(2025, 5, 1), 3, c["Koo"])
+    db_session.add(OpeningBalance(location_id=farm_b, species=CATTLE, category_id=c["Mitamba"], count=9,
+                                  period_start=date(2024, 6, 1)))
     await db_session.commit()
-    body = await report(client)
-    assert row_for(body, c["Koo"])["at_risk"] == 44
-    assert body["herd_opening_source"] == "opening_balance"
+    days = (date(2023, 12, 31), date(2024, 3, 1), date(2024, 5, 31), date(2024, 6, 1), date(2024, 12, 31), date(2025, 12, 31))
+    together = await snapshots_at(db_session, days)
+    for day in days:
+        expected = await build_stock_snapshot(db_session, day)
+        assert together[day] == expected, day
+        assert (await snapshots_at(db_session, [day]))[day] == expected, day

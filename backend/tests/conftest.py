@@ -11,6 +11,15 @@ os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Live-HTTP modules (they call REACT_APP_BACKEND_URL; one falls back to a remote host). Never collected,
+# so `python -m pytest tests -q` runs only the offline SQLite suite (CLAUDE.md, Commands). Only a person,
+# against a local test backend, should run one, by temporarily removing it from this list.
+collect_ignore = [
+    "test_csv_import.py",
+    "test_disease_events.py",
+    "test_dashboard_analytics.py",
+]
+
 from datetime import date  # noqa: E402
 
 import httpx  # noqa: E402

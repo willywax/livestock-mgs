@@ -18,7 +18,7 @@ from models import Animal, AnimalStatus, Category, DailyLog, DeathCause, Event, 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.herd_opening import get_herd_opening, transition_moves
+from services.herd_opening import STOCK_EVENT_COLUMNS, OpeningResult, load_herd_openings, transition_moves
 from services.stock import event_stock_adjustments
 
 ACQUISITIONS = (EventType.BIRTH, EventType.BOUGHT, EventType.GIFT_IN)
@@ -91,6 +91,8 @@ class YearData:
     as_of: date
     opening: Dict[tuple, int] = field(default_factory=dict)        # (loc, sp, cat) -> head
     opening_sources: set = field(default_factory=set)
+    opening_saved: bool = False
+    opening_stale: bool = False
     cat_inflow: Dict[tuple, int] = field(default_factory=dict)     # (loc, sp, cat) -> head in
     farm_inflow: Dict[tuple, int] = field(default_factory=dict)    # (loc, sp) -> head new to the farm
     internal_transfers: Dict[tuple, int] = field(default_factory=dict)  # (sp, cat) -> moved between farms in scope
@@ -101,15 +103,16 @@ class YearData:
 
 
 async def load_year(db: AsyncSession, year: int, as_of: date, location_id: Optional[int],
-                    species: Optional[SpeciesType], user_id: Optional[int], today: date) -> YearData:
-    """Opening, inflows up to as_of, and every death of the calendar year (for the cumulative line)."""
+                    species: Optional[SpeciesType], opening: OpeningResult) -> YearData:
+    """Opening, inflows up to as_of, and every death of the calendar year (for the cumulative line). Read-only."""
     data = YearData(year=year, as_of=as_of)
     jan1, dec31 = date(year, 1, 1), date(year, 12, 31)
 
     def in_scope(loc, sp):
         return (location_id is None or loc == location_id) and (species is None or sp == species)
 
-    for (loc, sp, cat), (head, source) in (await get_herd_opening(db, year, user_id, today)).items():
+    data.opening_saved, data.opening_stale = opening.saved, opening.stale
+    for (loc, sp, cat), (head, source) in opening.rows.items():
         if in_scope(loc, sp):
             data.opening[(loc, sp, cat)] = head
             if head:
@@ -118,14 +121,16 @@ async def load_year(db: AsyncSession, year: int, as_of: date, location_id: Optio
     def add(bucket, key, n):
         bucket[key] = bucket.get(key, 0) + n
 
-    query = (select(Event, DailyLog.log_date, DailyLog.location_id, DeathCause.name)
+    query = (select(*STOCK_EVENT_COLUMNS, DailyLog.log_date, DailyLog.location_id.label("log_location_id"),
+                    DeathCause.name.label("cause_name"))
              .join(DailyLog, Event.daily_log_id == DailyLog.id)
              .outerjoin(DeathCause, Event.cause_of_death_id == DeathCause.id)
              .where(DailyLog.log_date >= jan1, DailyLog.log_date <= dec31)
              .order_by(DailyLog.log_date, Event.id))
     if species is not None:
         query = query.where(Event.species == species)
-    for event, day, log_loc, cause in (await db.execute(query)).all():
+    for row in (await db.execute(query)).all():
+        event, day, log_loc, cause = row, row.log_date, row.log_location_id, row.cause_name
         if event.event_type == EventType.DEATH:
             if in_scope(log_loc, event.species):
                 data.deaths.append((day, log_loc, event.species, event.category_id, event.count or 0, cause or UNKNOWN_CAUSE))
@@ -278,13 +283,13 @@ def build_insights(this: YearData, last: YearData, names: dict, farm_names: dict
 
 
 async def year_analytics(db: AsyncSession, *, year: int, as_of: date, location_id: Optional[int],
-                         species: Optional[SpeciesType], category_id: Optional[int], bucket: Optional[str],
-                         user_id: Optional[int] = None, today: Optional[date] = None) -> dict:
-    today = today or date.today()
+                         species: Optional[SpeciesType], category_id: Optional[int], bucket: Optional[str]) -> dict:
+    """All calendar-year fields of the mortality report. Never writes."""
     jan1 = date(year, 1, 1)
     ly_as_of = same_point_last_year(as_of)
-    this = await load_year(db, year, as_of, location_id, species, user_id, today)
-    last = await load_year(db, year - 1, ly_as_of, location_id, species, user_id, today)
+    openings = await load_herd_openings(db, [year - 1, year])
+    this = await load_year(db, year, as_of, location_id, species, openings[year])
+    last = await load_year(db, year - 1, ly_as_of, location_id, species, openings[year - 1])
 
     categories = {c.id: c for c in (await db.execute(select(Category))).scalars().all()}
     names = {cid: c.name_sw for cid, c in categories.items()}
@@ -397,6 +402,9 @@ async def year_analytics(db: AsyncSession, *, year: int, as_of: date, location_i
 
     return dict(
         year=year, as_of=as_of, last_year_as_of=ly_as_of, bucket=bucket, herd_opening_source=source,
+        opening_source="saved" if this.opening_saved else "computed (not saved)",
+        stale=this.opening_stale or last.opening_stale,
+        stale_years=[d.year for d in (last, this) if d.opening_stale],
         categories=category_keys, series=series, by_category=by_category, cause_matrix=cause_matrix,
         cumulative=cumulative_points, tiles=tiles,
         calf_loss=await calf_loss(db, year, as_of, location_id, species),

@@ -94,10 +94,18 @@ Source: README_DEPLOY_GCP.md, backend/Dockerfile, frontend/Dockerfile, frontend/
 - Local/test: backend on port 8000, throwaway DB via `docker-compose.test.yml` (port 5433, loopback, not verified).
 
 ## Environment variable NAMES (never values)
-- Backend: `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `PORT`.
+- Backend: `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `PORT`; for the close-year job (decision 0017) `INTERNAL_JOB_AUDIENCE` (the backend's Cloud Run URL) and `INTERNAL_JOB_SERVICE_ACCOUNTS` (the scheduler's service-account email). Without them `/api/internal/herd-opening/close-year` answers 503.
 - Obsolete (inert, safe to remove from Cloud Run): `REGISTRY_BASE_URL`, `REGISTRY_AUDIENCE`, `REGISTRY_DEATH_STATUS`, `REGISTRY_SOLD_STATUS`, `INTERNAL_SYNC_AUDIENCE`, `SYNC_ALLOWED_SERVICE_ACCOUNTS`. Delete any Cloud Scheduler job that called `/api/internal/sync/drain` (route no longer exists).
 - Frontend (build-time): `REACT_APP_BACKEND_URL`; dev tooling `ENABLE_HEALTH_CHECK`, `ENABLE_VISUAL_EDITS`, `WDS_SOCKET_PORT`.
 - Backend loads `backend/.env` locally (not committed). Prefer Cloud Run secret bindings in deployed environments (Unverified how prod is configured).
+
+## Scheduled job: close-year (decision 0017; not created yet)
+Owner runs these (Claude does not run gcloud). Replace `<project>`, `<region>` and `<backend-url>` (the backend's Cloud Run URL, no trailing slash). Region is still open (K11); Cloud Scheduler must be available there.
+1. Scheduler identity: `gcloud iam service-accounts create shamba-scheduler --project <project> --display-name "Shamba Cloud Scheduler"`.
+2. Backend env vars: `gcloud run services update shamba-backend --project <project> --region <region> --update-env-vars INTERNAL_JOB_AUDIENCE=<backend-url>,INTERNAL_JOB_SERVICE_ACCOUNTS=shamba-scheduler@<project>.iam.gserviceaccount.com`.
+3. Job: `gcloud scheduler jobs create http shamba-close-year --project <project> --location <region> --schedule "30 0 1 1 *" --time-zone "Africa/Dar_es_Salaam" --uri "<backend-url>/api/internal/herd-opening/close-year" --http-method POST --oidc-service-account-email shamba-scheduler@<project>.iam.gserviceaccount.com --oidc-token-audience "<backend-url>" --attempt-deadline 300s --max-retry-attempts 3 --min-backoff 60s`.
+4. Test it now instead of waiting for 1 January: `gcloud scheduler jobs run shamba-close-year --project <project> --location <region>`. The backend log shows `close-year job by ...`; the status is `saved` or `already_saved`. Run once on a test deployment first: a run saves the current year's 1 Jan head.
+The backend accepts unauthenticated HTTP at the Cloud Run level (the frontend calls it directly), so no `roles/run.invoker` binding is needed; the app checks the token. If the service is ever made private, also grant the scheduler account `roles/run.invoker` on it.
 
 ## Release steps (manual; run only via `/release`, when asked)
 1. On a clean branch: import smoke test, syntax lint and `npm run build` all pass (`/ship-check`). No automated backend tests exist.

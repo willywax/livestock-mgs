@@ -40,6 +40,9 @@ class HerdOpening(Base):
     source = Column(String(20), nullable=False)
     computed_at = Column(DateTime(timezone=True), server_default=func.now())
     computed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # True when data dated before 1 Jan of `year` changed after these rows were saved (services/herd_opening.py
+    # before_flush listener). Cleared by the admin rebuild. NULL on rows written before the column existed = False.
+    stale = Column(Boolean, nullable=True, default=False, server_default="false")
 
     __table_args__ = (
         UniqueConstraint('year', 'location_id', 'species', 'category_id', name='uq_herd_opening'),

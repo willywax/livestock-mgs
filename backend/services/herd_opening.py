@@ -5,24 +5,99 @@ Source, per (farm, species):
 2. Otherwise the event snapshot at 31 Dec of the year before, plus register category transitions
    (which change stock_levels directly and write no event) up to that day.
 
-`get_herd_opening` reads saved `herd_opening` rows, or computes them and saves them the first time
-(insert-or-skip, so concurrent first requests are safe). `rebuild_herd_opening` replaces a year.
+Writes happen only in `rebuild_herd_opening` (admin route) and `close_year` (scheduled job).
+`load_herd_opening` (reports) never writes: with no saved rows it computes in memory.
+
+`_mark_stale` (a before_flush listener on every Session) sets `stale = true`, in the same flush and so
+the same transaction, on saved years whose 1 Jan head may have changed: any Event, DailyLog,
+OpeningBalance or CategoryTransition added, changed or deleted with a date before that 1 Jan (an
+opening balance dated exactly 1 Jan also counts). Bulk update()/delete() statements bypass it.
 """
-from datetime import date, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Optional, Tuple
 
 from models import (
-    Animal, AnimalLocationHistory, CategoryTransition, HerdOpening, OpeningBalance, SpeciesType,
+    Animal, AnimalLocationHistory, CategoryTransition, DailyLog, Event, HerdOpening, OpeningBalance, SpeciesType,
 )
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event as sa_event, inspect as sa_inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
-from services.stock_snapshot import build_stock_snapshot
+from services.stock import event_stock_adjustments
 
 Key = Tuple[int, SpeciesType, int]  # (location_id, species, category_id)
 
+# Only the Event columns event_stock_adjustments reads. Rows (not ORM objects) keep a 3-year
+# history fast: building ~60k Event instances took over a second (scripts/bench_mortality_report.py).
+STOCK_EVENT_COLUMNS = (
+    Event.id, Event.event_type, Event.species, Event.category_id, Event.count, Event.is_stock_event,
+    Event.offspring, Event.from_location_id, Event.to_location_id, Event.from_category_id, Event.to_category_id,
+)
+
+
+async def snapshots_at(db: AsyncSession, cutoffs, with_transitions: bool = False) -> Dict[date, dict]:
+    """Stock snapshot at each cutoff date in ONE chronological pass over history.
+
+    Without transitions, each result equals services.stock_snapshot.build_stock_snapshot(db, cutoff) for
+    all farms (tests/test_mortality_analytics.py checks it). An opening balance resets its key on its
+    date, before that day's events, which is the same as the snapshot skipping events dated before the
+    latest opening. With transitions, register category transitions are applied the same way.
+    """
+    cutoffs = sorted(set(cutoffs))
+    if not cutoffs:
+        return {}
+    last = cutoffs[-1]
+    items = []  # (day, order, tiebreak, kind, payload); order: openings, then events, then transitions
+    for row in (await db.execute(
+            select(OpeningBalance.location_id, OpeningBalance.species, OpeningBalance.category_id,
+                   OpeningBalance.count, OpeningBalance.period_start)
+            .where(OpeningBalance.period_start <= last))).all():
+        items.append((row.period_start, 0, 0, "opening", row))
+    for row in (await db.execute(
+            select(*STOCK_EVENT_COLUMNS, DailyLog.log_date, DailyLog.location_id.label("log_location_id"))
+            .join(DailyLog, Event.daily_log_id == DailyLog.id)
+            .where(DailyLog.log_date <= last))).all():
+        items.append((row.log_date, 1, row.id, "event", row))
+    if with_transitions:
+        for index, move in enumerate(await transition_moves(db, None, last)):
+            items.append((move[0], 2, index, "transition", move))
+    items.sort(key=lambda item: item[:3])
+
+    current, result, pending = {}, {}, list(cutoffs)
+
+    def capture_until(day):
+        while pending and (day is None or day > pending[0]):
+            result[pending.pop(0)] = {key: dict(value) for key, value in current.items()}
+
+    def apply(key, day, delta):
+        entry = current.setdefault(key, {"count": 0, "start": date.min})
+        if day >= entry["start"]:
+            entry["count"] += delta
+
+    for day, _order, _tie, kind, payload in items:
+        capture_until(day)
+        if kind == "opening":
+            current[(payload.location_id, payload.species, payload.category_id)] = {
+                "count": payload.count, "start": payload.period_start}
+        elif kind == "event":
+            for loc, species, cat, delta in event_stock_adjustments(payload, payload.log_location_id):
+                apply((loc, species, cat), day, delta)
+        else:
+            _day, loc, species, from_cat, to_cat = payload
+            apply((loc, species, from_cat), day, -1)
+            apply((loc, species, to_cat), day, 1)
+    capture_until(None)
+    return result
+
 SOURCE_OPENING = "opening_balance"
 SOURCE_RECONSTRUCTED = "reconstructed"
+EAT = timezone(timedelta(hours=3))  # East Africa Time, no daylight saving
+
+
+def eat_today() -> date:
+    """Today on the ranch. Cloud Run runs in UTC, which is still the previous day from 21:00."""
+    return datetime.now(EAT).date()
 
 
 def location_on(history, fallback_location_id, day):
@@ -59,29 +134,35 @@ async def transition_moves(db: AsyncSession, date_from: Optional[date], date_to:
             for t, species, current in rows]
 
 
+async def reconstruct_openings(db: AsyncSession, years) -> Dict[int, Dict[Key, Tuple[int, str]]]:
+    """Compute 1 Jan head for every farm, for several years in one pass, without saving."""
+    years = sorted(set(years))
+    if not years:
+        return {}
+    jan1s = [date(year, 1, 1) for year in years]
+    closed = {}
+    for row in (await db.execute(select(OpeningBalance.location_id, OpeningBalance.species, OpeningBalance.category_id,
+                                        OpeningBalance.count, OpeningBalance.period_start)
+                                 .where(OpeningBalance.period_start.in_(jan1s)))).all():
+        closed.setdefault(row.period_start.year, {}).setdefault((row.location_id, row.species), {})[row.category_id] = row.count
+    snapshots = await snapshots_at(db, [jan1 - timedelta(days=1) for jan1 in jan1s], with_transitions=True)
+    results = {}
+    for year, jan1 in zip(years, jan1s):
+        year_closed = closed.get(year, {})
+        result = {}
+        for (loc, species, cat), value in snapshots[jan1 - timedelta(days=1)].items():
+            if (loc, species) not in year_closed:
+                result[(loc, species, cat)] = (value["count"], SOURCE_RECONSTRUCTED)
+        for (loc, species), categories in year_closed.items():
+            for cat, head in categories.items():
+                result[(loc, species, cat)] = (head, SOURCE_OPENING)
+        results[year] = result
+    return results
+
+
 async def reconstruct_opening(db: AsyncSession, year: int) -> Dict[Key, Tuple[int, str]]:
     """Compute 1 Jan head for every farm without saving: {key: (head, source)}."""
-    jan1 = date(year, 1, 1)
-    closed = {}
-    for row in (await db.execute(select(OpeningBalance).where(OpeningBalance.period_start == jan1))).scalars().all():
-        closed.setdefault((row.location_id, row.species), {})[row.category_id] = row.count
-
-    snapshot = await build_stock_snapshot(db, jan1 - timedelta(days=1))
-    current = {key: dict(value) for key, value in snapshot.items()}
-    for day, loc, species, from_cat, to_cat in await transition_moves(db, None, jan1 - timedelta(days=1)):
-        for cat, delta in ((from_cat, -1), (to_cat, 1)):
-            entry = current.setdefault((loc, species, cat), {"count": 0, "start": date.min})
-            if day >= entry["start"]:  # an opening balance dated after the transition supersedes it
-                entry["count"] += delta
-
-    result = {}
-    for (loc, species, cat), value in current.items():
-        if (loc, species) not in closed:
-            result[(loc, species, cat)] = (value["count"], SOURCE_RECONSTRUCTED)
-    for (loc, species), categories in closed.items():
-        for cat, head in categories.items():
-            result[(loc, species, cat)] = (head, SOURCE_OPENING)
-    return result
+    return (await reconstruct_openings(db, [year]))[year]
 
 
 def _insert(db):
@@ -104,37 +185,38 @@ async def _save(db, year, computed, user_id):
 
 async def _load(db, year):
     rows = (await db.execute(select(HerdOpening).where(HerdOpening.year == year))).scalars().all()
-    return {(row.location_id, row.species, row.category_id): (row.head, row.source) for row in rows}
+    return ({(row.location_id, row.species, row.category_id): (row.head, row.source) for row in rows},
+            any(bool(row.stale) for row in rows))
 
 
-async def get_herd_opening(db: AsyncSession, year: int, user_id: Optional[int] = None,
-                           today: Optional[date] = None) -> Dict[Key, Tuple[int, str]]:
-    """Saved 1 Jan rows for `year`; computed and saved on first use. A future year is never saved."""
-    stored = await _load(db, year)
-    if stored:
-        # A year close entered after the rows were saved wins: rebuild when a farm/species now has
-        # 1 Jan opening balances but its saved rows were reconstructed from events.
-        closed = set((await db.execute(select(OpeningBalance.location_id, OpeningBalance.species)
-                                       .where(OpeningBalance.period_start == date(year, 1, 1)).distinct())).all())
-        stale = any(source != SOURCE_OPENING and (loc, species) in closed
-                    for (loc, species, _cat), (_head, source) in stored.items())
-        if not stale:
-            return stored
-        return await rebuild_herd_opening(db, year, user_id)
-    computed = await reconstruct_opening(db, year)
-    if computed and date(year, 1, 1) <= (today or date.today()):
-        try:
-            await _save(db, year, computed, user_id)
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            raise
-        return await _load(db, year)
-    return computed
+@dataclass
+class OpeningResult:
+    rows: Dict[Key, Tuple[int, str]]
+    saved: bool
+    stale: bool
+
+
+async def load_herd_openings(db: AsyncSession, years) -> Dict[int, OpeningResult]:
+    """Saved 1 Jan rows per year, else computed in memory (unsaved years in one pass). Never writes."""
+    results, missing = {}, []
+    for year in sorted(set(years)):
+        stored, stale = await _load(db, year)
+        if stored:
+            results[year] = OpeningResult(stored, True, stale)
+        else:
+            missing.append(year)
+    for year, rows in (await reconstruct_openings(db, missing)).items():
+        results[year] = OpeningResult(rows, False, False)
+    return results
+
+
+async def load_herd_opening(db: AsyncSession, year: int) -> OpeningResult:
+    """Saved 1 Jan rows for `year`, else computed in memory. Never writes."""
+    return (await load_herd_openings(db, [year]))[year]
 
 
 async def rebuild_herd_opening(db: AsyncSession, year: int, user_id: Optional[int]) -> Dict[Key, Tuple[int, str]]:
-    """Replace a year's saved rows with a fresh computation, in one transaction."""
+    """Replace a year's saved rows with a fresh computation (stale cleared), in one transaction."""
     computed = await reconstruct_opening(db, year)
     try:
         await db.execute(delete(HerdOpening).where(HerdOpening.year == year))
@@ -143,4 +225,82 @@ async def rebuild_herd_opening(db: AsyncSession, year: int, user_id: Optional[in
     except Exception:
         await db.rollback()
         raise
-    return await _load(db, year)
+    return (await _load(db, year))[0]
+
+
+async def close_year(db: AsyncSession, year: int) -> Tuple[str, int]:
+    """Scheduled 1 Jan job: save `year`'s rows if none exist. Returns (status, row count).
+
+    status: "saved", "already_saved" (left untouched, so retries are harmless) or "nothing_to_save".
+    """
+    stored, _stale = await _load(db, year)
+    if stored:
+        return "already_saved", len(stored)
+    computed = await reconstruct_opening(db, year)
+    if not computed:
+        return "nothing_to_save", 0
+    try:
+        await _save(db, year, computed, None)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return "saved", len((await _load(db, year))[0])
+
+
+# ---------- Stale marking ----------
+
+def _history_values(obj, attr):
+    """Current and previous values of an attribute (previous only when it changed in this flush)."""
+    history = sa_inspect(obj).attrs[attr].history
+    values = list(history.added or ()) + list(history.deleted or ()) + list(history.unchanged or ())
+    current = getattr(obj, attr, None)
+    return [v for v in values + [current] if v is not None]
+
+
+def _log_date(session, log_id):
+    if log_id is None:
+        return None
+    with session.no_autoflush:
+        log = session.get(DailyLog, log_id)
+    return log.log_date if log is not None else None
+
+
+def _first_stale_year(session, obj):
+    """Earliest saved year whose 1 Jan head this object can change, or None."""
+    if isinstance(obj, Event):
+        days = [_log_date(session, log_id) for log_id in _history_values(obj, "daily_log_id")]
+        if obj.daily_log is not None and "daily_log" in sa_inspect(obj).dict:
+            days.append(obj.daily_log.log_date)
+        days = [d for d in days if d is not None]
+        return min(d.year for d in days) + 1 if days else None
+    if isinstance(obj, DailyLog):
+        days = _history_values(obj, "log_date")
+        return min(d.year for d in days) + 1 if days else None
+    if isinstance(obj, OpeningBalance):
+        days = _history_values(obj, "period_start")
+        # An opening balance dated 1 Jan Y is year Y's head (the year close).
+        return min(d.year if (d.month, d.day) == (1, 1) else d.year + 1 for d in days) if days else None
+    if isinstance(obj, CategoryTransition):
+        days = _history_values(obj, "transition_date")
+        return min(d.year for d in days) + 1 if days else None
+    return None
+
+
+@sa_event.listens_for(Session, "before_flush")
+def _mark_stale(session, _flush_context, _instances):
+    years = []
+    for obj in list(session.new) + list(session.deleted):
+        years.append(_first_stale_year(session, obj))
+    for obj in session.dirty:
+        if session.is_modified(obj, include_collections=False):
+            years.append(_first_stale_year(session, obj))
+    years = [y for y in years if y is not None]
+    if not years:
+        return
+    # Core statement on the flush's own connection: no autoflush, same transaction as the change.
+    session.connection().execute(
+        update(HerdOpening.__table__)
+        .where(HerdOpening.__table__.c.year >= min(years))
+        .where((HerdOpening.__table__.c.stale.is_(None)) | (HerdOpening.__table__.c.stale.is_(False)))
+        .values(stale=True))

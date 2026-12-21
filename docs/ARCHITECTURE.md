@@ -4,7 +4,7 @@ Short map. Full detail (inventory, request flow, UI routes, risks): [context/arc
 ## Modules
 - `backend/server.py` entry point (`app`): wiring only. `backend/routers/` (endpoints per domain, order in `routers/__init__.py`), `backend/services/` (stock apply/reverse/recompute, animal-register sync, transitions), `backend/bootstrap.py` (startup DDL/seed). Full map: [context/backend-map.md](context/backend-map.md); decision 0012.
 - `backend/reports_router.py`: `reports_router` (prefix `/api/reports`), included in `server.py` after `api_router`. Read-only reproduction reports `/calving`, `/reproductive-status`, `/abortions` (SQLAlchemy Core, portable to SQLite). It must never reuse a path already in `api_router` (`/reports/daily|range|analytics|detailed|sales|mortality`). Pydantic response models live in that file, not `schemas.py`.
-- `backend/models/` (package, by domain), `schemas/`, `database.py`, `auth.py`: ORM + enums, Pydantic contracts, async engine/session, JWT + `require_roles`.
+- `backend/models/` (package, by domain), `schemas/`, `database.py`, `auth.py`: ORM + enums, Pydantic contracts, async engine/session, JWT + `require_roles`. `internal_auth.py`: Google OIDC check for Cloud Scheduler calls to `/api/internal/*` (decision 0017).
 - `frontend/src/App.js` (routes), `pages/`, `components/`, `context/AuthContext.js`, `lib/api.js`.
 
 ## Flows

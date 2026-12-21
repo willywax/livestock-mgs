@@ -72,6 +72,11 @@ async def apply_additive_ddl() -> None:
         await conn.execute(text(
             "ALTER TABLE reproductive_cycles ADD COLUMN IF NOT EXISTS closed_result VARCHAR(20)"
         ))
+        # herd_opening.stale: set when data before a saved year's 1 Jan changes (decision 0016,
+        # migrations/add_herd_opening_stale.sql). Nullable with a default: additive only.
+        await conn.execute(text(
+            "ALTER TABLE herd_opening ADD COLUMN IF NOT EXISTS stale BOOLEAN DEFAULT FALSE"
+        ))
         # create_all() does not add indexes to existing tables.
         await conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_animals_registry_tag_id ON animals (registry_tag_id)"

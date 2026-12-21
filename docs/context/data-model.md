@@ -248,8 +248,9 @@ New enums: `ServiceType {natural, ai}`, `PDResult {pregnant, open, repeat}`, `Re
 ## herd_opening / HerdOpening (new table 2026-12-21, created by `create_all`; also migrations/add_mortality_year.sql; decision 0016)
 - `id: Integer ! [PK]`; `year: Integer ! [IX ix_herd_opening_year]`; `location_id: Integer ! [FK locations.id]`; `species: Enum(SpeciesType) !`; `category_id: Integer ! [FK categories.id]`.
 - `head: Integer !` (head on 1 Jan); `source: String(20) !` (`opening_balance` = 1 Jan opening balances, `reconstructed` = event snapshot at 31 Dec + register category transitions).
-- `computed_at: DateTime(timezone=True) ? [server default now()]`; `computed_by: Integer ? [FK users.id]`.
-- Unique `uq_herd_opening` (year, location_id, species, category_id). Written by `services/herd_opening.py` only (insert-or-skip on first use; delete + insert on admin rebuild, or automatically when 1 Jan opening balances now exist for a farm/species whose rows were reconstructed). Recomputable, so safe to drop.
+- `computed_at: DateTime(timezone=True) ? [server default now()]`; `computed_by: Integer ? [FK users.id]` (NULL for the scheduled job).
+- `stale: Boolean ? [default False]` (added 2026-12-21 by `ADD COLUMN IF NOT EXISTS`, migrations/add_herd_opening_stale.sql, decision 0017): set by the `before_flush` listener in `services/herd_opening.py` when an Event, DailyLog, OpeningBalance or CategoryTransition dated before 1 Jan of `year` (an opening dated that 1 Jan too) is added, changed or deleted. NULL = False.
+- Unique `uq_herd_opening` (year, location_id, species, category_id). Written by `services/herd_opening.py` only: `close_year` (insert-or-skip, scheduled job) and `rebuild_herd_opening` (delete + insert, admin; clears `stale`). Reports never write it. Recomputable, so safe to drop.
 
 ## mortality_targets / MortalityTarget (new table 2026-12-21, created by `create_all`; also migrations/add_mortality_year.sql; decision 0016)
 - `id: Integer ! [PK]`; `year: Integer ! [IX]`; `species: Enum(SpeciesType) !`; `category_id: Integer ? [FK categories.id]` (NULL = whole species); `target_pct: Numeric(5,2) !` (0-100).
