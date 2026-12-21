@@ -68,5 +68,7 @@ from models.sales import (  # noqa: F401
 from models.mortality import (  # noqa: F401
     DeathCause,
     MortalityThreshold,
+    HerdOpening,
+    MortalityTarget,
 )
 from database import Base  # noqa: F401

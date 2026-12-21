@@ -16,7 +16,8 @@ Line numbers quoted from the repo analysis drift quickly; treat them as hints an
 - Purpose: multi-location livestock stock and farm-operations app for a ranching business in Tanzania. Livestock are tracked mainly as COUNTS per location + species + category, driven by daily-log events; an individual-animal register, reproduction tracking, farm-health scheduling and reporting sit alongside.
 - Users (roles): `admin`, `data_entry` (office staff entering logs), `viewer` (read-only). Login is by phone number + password (JWT).
 - Status: actively developed and in use. `docs/KNOWN_ISSUES.md` (K22) records a production check on 2026-11-08 and `git log` records a GCP release of `816dac4` on 2026-11-09; current live state is Unverified.
-- Last updated: 2026-11-20 (targeted refresh; the 2026-11-10 body is otherwise unchanged).
+- Last updated: 2026-12-21 (targeted refresh for `feat/mortality`; most of the body is from 2026-11-10/20 and is otherwise unchanged).
+- Branch/commit (2026-12-21): working branch `feat/mortality`, branched from `main` at `871e68b`; changes uncommitted (mortality year analytics, decision 0016).
 - Branch/commit (2026-11-20): working branch `feat/lifetime-calvings` at `142d9bf`, 3 commits ahead of `main` (`59a4009`); the working tree still holds other uncommitted work (animal-search frontend, `schemas/`, `test_identifiers.py`, `DEPLOYMENT.md`). Earlier snapshot (2026-11-10): `main` at `b999dc8` ("docs: record GCP release of 816dac4"), 3 commits ahead of `origin/main` per `git rev-list` (push state beyond that is Unverified). The working tree is NOT clean: 23 modified and 11 untracked paths (listed in section 10), nothing of it committed. Older local branches (`ft/*`, `chore/*`, `ft-edit-event`, `ft-schedule`, `new-ft`) were not re-inspected (Unverified).
 - Recent feature history (newest first, from `git log` and the working tree): category transitions (rules, queue, confirm, audit; decision 0010, uncommitted); register CSV export, sex filter, event-form category auto-fill (uncommitted); reproductive status board `/reproduction/status` and sidebar navigation (uncommitted); unified event forms (`816dac4`); mortality dashboard, tag reconciliation and date-range filters (`5beb38e`); standalone reproductive events with frontend recording (`ff6314c`); animal identifiers; sales/customers; temp tags; event-to-register sync (decision 0009); animal profile page; reproduction/photos backend (decision 0008); Registry removal (decision 0007); auth hardening of 13 GET routes.
 - Event-to-register sync (decision 0009): daily-log events update matching `animals` rows (status, location, category, auto-created animals) and write `animal_location_history`, best-effort after the stock commit; `EventResponse.sync_warnings` reports skipped tags. Birth events with blank/`NEW`/`TEMP` offspring tags auto-create `TEMP-<LOC>-<YYYYMMDD>-NNN` animals; `POST /api/animals/{id}/replace-tag` swaps in the real tag.
@@ -48,7 +49,7 @@ livestock-mgs/
     server.py               ~70 lines: app wiring only (CORS, startup/shutdown, router registration). Split on 2026-11-21 (decision 0012)
     bootstrap.py            startup: create_all + additive DDL + seeds
     routers/                28 endpoint modules, one per domain (137 routes); order in routers/__init__.py
-    services/               shared helpers: stock, stock_snapshot, animal_sync, transitions, reproduction, mortality, common, seed
+    services/               shared helpers: stock, stock_snapshot, animal_sync, transitions, reproduction, mortality, mortality_analytics, herd_opening, common, seed, and others
                             (module map: docs/context/backend-map.md)
     reports_router.py       read-only /api/reports/{calving,reproductive-status,abortions} (decision 0011); included after api_router
     models/                 SQLAlchemy models and enums by domain (package; `from models import X` still works)
@@ -59,7 +60,7 @@ livestock-mgs/
     requirements.txt, Dockerfile, .dockerignore
     tests/                  conftest.py + 13 offline modules (test_auth, test_stock, test_events, test_reproduction, test_repro_events,
                             test_identifiers, test_date_ranges, test_mortality, test_pd_import, test_reconciliation, test_sales,
-                            test_reproductive_status_board, test_transitions; SQLite in-memory, runnable)
+                            test_reproductive_status_board, test_transitions, test_mortality_analytics and later modules; SQLite in-memory, runnable)
                             + 3 live-HTTP modules (test_csv_import, test_disease_events, test_dashboard_analytics; off-limits)
   frontend/
     src/App.js              all routes; src/index.js entry
@@ -75,7 +76,7 @@ livestock-mgs/
     craco.config.js, tailwind.config.js, nginx.conf, Dockerfile, cloudbuild.yaml
   memory/PRD.md             historical product requirements (partly stale; validate against code)
   docs/                     ARCHITECTURE, DATA_MODEL, DEPLOYMENT, DOMAIN, KNOWN_ISSUES, ROADMAP,
-                            decisions/ (0001-0010), PROJECT_CONTEXT.md (this file)
+                            decisions/ (0001-0016), PROJECT_CONTEXT.md (this file)
   docs/context/             detailed references: architecture, data-model, api, integration, codemap, glossary
   .claude/settings.json     permissions (allow/deny) + one PreToolUse hook
   .claude/hooks/protect-files.py   blocks edits to .env/.db/.log files
@@ -112,7 +113,7 @@ Omitted: `.venv`, `node_modules`, `frontend/build`, caches, `.git`. Also present
 **Frontend routes** (`frontend/src/App.js`): `/login`, `/`, `/locations`, `/locations/:id`, `/animals`, `/animals/repeat-breeders`, `/animals/transitions`, `/animals/:id`, `/reproduction`, `/reproduction/status`, `/farm-health`, `/daily-logs`, `/daily-logs/new`, `/daily-logs/:id`, `/opening-balances`, `/reports`, `/reports/mortality`, `/reconciliation`, `/admin/users`, `/settings`; redirects `/repeat-breeders`, `/mortality`, `/users`; `*` -> `/`.
 
 ## 6. Data model
-Tables (all in the `backend/models/` package; columns in `docs/context/data-model.md`), 26 in total: `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`, `animals`, `health_intervals`, `farm_health_events`, `vaccine_types`, `bull_assignments`, `reproductive_cycles`, `bcs_records`, `animal_photos`, `animal_notes`, `animal_location_history`, `animal_identifiers`, `reconciliation_sessions`, `reconciliation_entries`, `reproductive_events`, `customers`, `sale_details`, `death_causes`, `mortality_thresholds`, `category_transition_rules`, `category_transitions` (plus the legacy `registry_sync_outbox` in the database without a model: inert, never drop).
+Tables (all in the `backend/models/` package; columns in `docs/context/data-model.md`), 32 in total: `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`, `animals`, `health_intervals`, `farm_health_events`, `vaccine_types`, `bull_assignments`, `reproductive_cycles`, `bcs_records`, `animal_photos`, `animal_notes`, `animal_location_history`, `animal_identifiers`, `reconciliation_sessions`, `reconciliation_entries`, `reproductive_events`, `customers`, `sale_details`, `death_causes`, `mortality_thresholds`, `category_transition_rules`, `category_transitions`, `reproductive_cycle_changes`, `animal_dam_changes`, `herd_opening`, `mortality_targets` (plus the legacy `registry_sync_outbox` in the database without a model: inert, never drop).
 
 Relationships (summary): a DailyLog belongs to a Location and has many Events; Events, OpeningBalances and StockLevels reference Location + Category + species; Animals reference Location + Category and carry a nullable inert `registry_tag_id`; transitions reference an animal, a rule and two categories; FarmHealthEvents reference Location (and categories as JSON).
 
@@ -159,6 +160,7 @@ Never put real values for env vars into commands or docs. Names: `DATABASE_URL`,
 | Import smoke test | `python -c "import server"` (backend; dummy `DATABASE_URL`/`JWT_SECRET` set in the shell) | **verified** 2026-11-10 on the current tree (exit 0; starts nothing, connects to nothing) |
 | Backend tests (core) | `cd backend && python -m pytest tests/test_auth.py tests/test_stock.py tests/test_events.py tests/test_reproduction.py -q` | **verified** 2026-11-10: 105 passed. SQLite in-memory, `httpx.ASGITransport`, fixed test `JWT_SECRET`. Not valid evidence for PG enums/JSONB/locking |
 | Backend tests (all offline) | same, adding `tests/test_identifiers.py test_repro_events.py test_date_ranges.py test_mortality.py test_pd_import.py test_reconciliation.py test_sales.py test_reproductive_status_board.py test_transitions.py` | **verified** 2026-11-10: 202 passed (~70s). Never run the whole `tests/` folder: it contains the live-HTTP modules |
+| Checks re-run 2026-12-21 (`feat/mortality`) | import smoke test, `flake8 --select=E9,F63,F7,F82` (0 findings), all SQLite modules listed explicitly (325 passed, ~96s) | **verified** 2026-12-21. A throwaway PostgreSQL 16 container on loopback port 5434 (port 5433 was taken by another project) was used to check the two new tables, `migrations/add_mortality_year.sql` and the report service; it was removed afterwards |
 | Python syntax-level lint | `python -m flake8 --select=E9,F63,F7,F82 .` (backend) | **verified** 2026-11-10: 0 findings. Full `flake8 .` reports ~1,270 style findings, so there is no baseline |
 | Test database | `docker compose -f docker-compose.test.yml up -d --wait`, later `... down -v` (repo root) | not verified: Docker daemon was not running. Loopback port 5433, no password |
 | Backend run | `python -m uvicorn server:app --reload --port 8000` (backend) | not verified; runs DDL + seeding; denied for Claude in settings, the user runs it, test DB only |
@@ -212,6 +214,7 @@ Uncommitted working tree (23 modified, 11 untracked as of this refresh; nothing 
 Open follow-ups: commit and review the working tree; browser verification of the new pages (transition queue, Settings rules, status board, register export, event-form auto-fill); sidebar links `/stock`, `/reports/sales`, `/customers` lead to unimplemented pages; the first-calving transition hook covers only the standalone reproductive-events route (see KNOWN_ISSUES); no undo exists for a confirmed transition.
 Known issues: `docs/KNOWN_ISSUES.md` (open: K01, K07, K11, K14-K26, plus un-numbered sections for the status-board navigation, register CSV export and category transitions; K02-K06, K08-K10, K12-K13 resolved). Headline themes: credential hygiene, public CSV templates (K21), stock concurrency (K07, no row lock on `stock_levels`), thin Postgres-level test coverage (the SQLite suite cannot check enums/locking), GCS and several new UIs unverified in a browser, a species-blind gestation default (K23), and inert legacy Registry data. Credentials that were once committed must be rotated by the owner.
 
+2026-12-21 branch `feat/mortality` (uncommitted, from `main` at `871e68b`): calendar-year mortality on `GET /api/reports/mortality` (additive fields: at risk per category, series, cause matrix, cumulative vs last year, tiles, calf loss, rule-based Poisson insights), new tables `herd_opening` (1 Jan head, lazy save + admin rebuild) and `mortality_targets` (admin CRUD), read-only `scripts/herd_opening_check.py`. Decision 0016; caveats in KNOWN_ISSUES "Mortality year"; follow-ups ROADMAP R15 (year close) and R16 (dashboard UI).
 2026-12-21 branch `feat/cycle-outcome` (uncommitted, on top of `feat/calving`): one derived result per cycle, daily-log abortions close the open cycle, admin "Close old cycles" screen (bulk + CSV), `reproductive_cycles.closed_result` and new table `reproductive_cycle_changes` (`migrations/add_cycle_outcome.sql`). Decision 0014; caveats in KNOWN_ISSUES "Cycle results".
 2026-12-21 branch `feat/family-tab` (uncommitted, on top of the uncommitted `feat/cycle-outcome` work): animal page tabs Overview/Family/Breeding/Health/Timeline, `GET /api/animals/{id}/family` and admin `POST /api/animals/{id}/dam` (`routers/animal_family.py`, `services/family.py`, `components/FamilyTab.jsx`), new audit table `animal_dam_changes` (`migrations/add_animal_dam_changes.sql`). Decision 0015; caveats in KNOWN_ISSUES "Family tab". Full `/update-context` refresh not run (manual-only command).
 2026-12-20 branch `feat/calving` (committed 6a64e8f, not pushed): cycles-only calving report with calving rate, `scripts/backfill_calvings.py` (dry run first), nullable `reproductive_cycles.source` (`migrations/add_cycle_source.sql`), Reports page presets and CSV/Excel export. Decision 0013; caveats in KNOWN_ISSUES "Calving report single source".
@@ -226,6 +229,8 @@ Full table: `docs/ROADMAP.md` (sizes are estimates, Unverified). Dairy is out of
 6. R11 Chemical rotation and notifications — large.
 7. R12 done (animal profile page); remaining is browser verification (K25) — small.
 8. R13 Backend species filter/gestation for reproduction (K23) — small.
+9. R15 Year close (carry closing balances into 1 Jan opening balances, lock the past year) — medium, needs a plan.
+10. R16 Mortality dashboard UI for the decision 0016 fields — medium, frontend only.
 
 ## 12. Constraints
 Never, or only with explicit owner approval:

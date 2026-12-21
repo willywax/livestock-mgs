@@ -47,7 +47,16 @@ The board covers active registered females, with overlapping categories rather t
 - Offspring sales = live offspring with status sold by a SOLD event (gifts out excluded); price per head from the sale detail.
 - Set dam (admin): same species, female, at least one gestation older (cattle 283 days, sheep/goats 150); unknown birth dates are allowed and logged as unchecked.
 
-## Calvings and calving rate (2026-12-20, decision 0013)
+## Mortality (2026-12-21, decision 0016)
+- Year = calendar year (1 Jan to 31 Dec). Rates compare with the same day one year earlier (29 Feb uses 28 Feb).
+- At risk for a farm, species and category = head on 1 Jan + births, purchases, gifts in, transfers in and category moves into the category (daily-log category change or weaning, and register transitions such as Ndama to Achishwa) up to the report date. A death counts against the category recorded on the death. Herd and farm totals count each animal once: moves between categories, and transfers between farms in the filter, are not added again.
+- Rate = deaths ÷ at risk × 100. Projected full year = deaths so far ÷ days elapsed × days in the year.
+- Head on 1 Jan: the year close's opening balances dated 1 Jan when they exist, otherwise rebuilt from events. Saved per year in `herd_opening` the first time a report needs it; 1 Jan opening balances entered later replace the saved figures automatically, and an admin can rebuild a year after back-dated edits.
+- Targets: an admin sets a target % per year and species, optionally per category (category target first, else the species target).
+- Calf loss = registered calves born this year that died before 7 months ÷ registered calves born this year.
+- Insights compare each category and each farm with the same point last year. They appear only with at least 5 deaths and a Poisson p-value under 0.05, worst first, at most 5.
+
+ (2026-12-20, decision 0013)
 - A calving is one `reproductive_cycles` row with an actual calving date. Same dam, births within 2 days = one calving (twins); a twin count is the number of calvings with two or more offspring.
 - Cows calved = distinct dams. Born = offspring of those calvings (live + stillbirths); a calving recorded without offspring counts as one.
 - Calving rate (calendar year Jan-Dec) = calves born from 1 Jan to the report end date ÷ breeding females on 1 Jan, by farm and species. Breeding females = Koo and Mitamba females at breeding age on 1 Jan (cattle 24 months, sheep and goats 18), alive and on the farm that day (location from the move log). The previous year's figure covers the same window and is shown only when that year has any calving.

@@ -33,7 +33,7 @@ backend/
 | `routers/farm_health.py` | 484 | 12 | Farm-health events, intervals, upcoming, last events |
 | `routers/imports.py` | 259 | 4 | CSV templates and imports (locations, opening balances) |
 | `routers/locations.py` | 74 | 4 | Locations |
-| `routers/mortality.py` | 203 | 7 | Death causes, mortality thresholds, `/reports/mortality` |
+| `routers/mortality.py` | 343 | 13 | Death causes, mortality thresholds, `/reports/mortality` (+ calendar-year analytics), mortality targets, `/herd-opening` and admin rebuild |
 | `routers/opening_balances.py` | 128 | 3 | Opening balances |
 | `routers/pd_import.py` | 99 | 1 | `/admin/import/pd-tests` |
 | `routers/reconciliation.py` | 162 | 4 | Physical tag reconciliation sessions |
@@ -62,6 +62,8 @@ backend/
 | `services/cycle_outcome.py` | 468 | `cycle_result`, `is_overdue`, `find_open_cycle` (shared by births and abortions), `close_aborted`, `revert_source`, `apply_result`, `close_candidates`, `preview_csv`, change log (decision 0014) |
 | `services/dam_resolution.py` | 109 | `_females_by_tag`, `_pick_dam` (moved from reports_router), `resolve_mother_tags`, `resolve_birth_event_dams` |
 | `services/mortality.py` | 14 | `_validate_death_cause` |
+| `services/herd_opening.py` | 138 | `reconstruct_opening`, `get_herd_opening` (lazy save), `rebuild_herd_opening`, `transition_moves`, `location_on` (decision 0016) |
+| `services/mortality_analytics.py` | 404 | `year_analytics` (by_category, series, cause matrix, cumulative, tiles), `load_year`, at-risk helpers, `calf_loss`, `poisson_p`, `build_insights` (decision 0016) |
 | `services/common.py` | 41 | `_ANY_ROLE`, gestation/breeding constants, `_require_animal`, `_require_location`, `_CYCLE_LOAD` |
 | `services/seed.py` | 10 | `_seed_death_causes` (raw SQL, used by bootstrap) |
 
@@ -75,7 +77,7 @@ backend/
 | `models/reproduction.py` | BullAssignment, ReproductiveCycle, BCSRecord, ReproductiveEvent |
 | `models/reconciliation.py` | ReconciliationSession, ReconciliationEntry |
 | `models/sales.py` | Customer, SaleDetail |
-| `models/mortality.py` | DeathCause, MortalityThreshold |
+| `models/mortality.py` | DeathCause, MortalityThreshold, HerdOpening, MortalityTarget |
 
 `models/__init__.py` imports every module (required so `create_all` and string `relationship()` targets see all tables) and re-exports every class, so route code keeps `from models import Animal`.
 
@@ -101,6 +103,7 @@ backend/
 | Category transitions | `services/transitions.py`, `routers/transitions.py` |
 | Reproduction | `routers/reproductive_*.py`, `routers/bull_assignments.py`, `routers/bcs_records.py`, `services/reproduction.py`, `reports_router.py` |
 | Cycle results / close old cycles | `services/cycle_outcome.py`, `routers/cycle_outcomes.py`, hooks in `services/animal_sync.py` (`_sync_daily_links`, `_remove_daily_reproduction`), `routers/reproductive_events.py`, `services/births.py`; frontend `pages/CloseCycles.jsx`, `components/CycleResult.jsx` (+ `tests/test_cycle_outcome.py`) |
+| Mortality year (at risk, 1 Jan head, targets, insights) | `routers/mortality.py`, `services/mortality_analytics.py`, `services/herd_opening.py`, `scripts/herd_opening_check.py` (+ `tests/test_mortality_analytics.py`) |
 | Calving report / rate / backfill | `reports_router.py` (`/calving`), `services/calving.py`, `services/dam_resolution.py`, `scripts/backfill_calvings.py` (+ `tests/test_calving.py`) |
 | Reports / dashboard | `routers/reports.py`, `routers/dashboard.py`, `services/stock_snapshot.py` |
 | Startup DDL / seeds | `bootstrap.py`, `services/seed.py`, `seed_data.py` |

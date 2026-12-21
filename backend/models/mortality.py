@@ -1,5 +1,5 @@
 """Structured mortality: death causes and alert thresholds."""
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, Numeric, Enum as SQLEnum, String, Text, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, Numeric, Enum as SQLEnum, String, Text, UniqueConstraint, func
 
 from database import Base
 from models.enums import SpeciesType
@@ -22,3 +22,41 @@ class MortalityThreshold(Base):
     threshold = Column(Numeric(5, 2), nullable=False)
     updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class HerdOpening(Base):
+    """Head per farm/species/category on 1 January of a year (decision 0016).
+
+    Written lazily by the mortality report the first time a year is needed, or by the admin rebuild.
+    source: 'opening_balance' (1 Jan opening balances, i.e. a year close) or 'reconstructed' (events).
+    """
+    __tablename__ = "herd_opening"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    year = Column(Integer, nullable=False)
+    location_id = Column(Integer, ForeignKey("locations.id"), nullable=False)
+    species = Column(SQLEnum(SpeciesType), nullable=False)
+    category_id = Column(Integer, ForeignKey("categories.id"), nullable=False)
+    head = Column(Integer, nullable=False, default=0)
+    source = Column(String(20), nullable=False)
+    computed_at = Column(DateTime(timezone=True), server_default=func.now())
+    computed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('year', 'location_id', 'species', 'category_id', name='uq_herd_opening'),
+        Index('ix_herd_opening_year', 'year'),
+    )
+
+
+class MortalityTarget(Base):
+    """Target mortality % per year and species; category_id NULL = whole species.
+
+    Uniqueness of (year, species, category_id) is checked in the router: PostgreSQL treats NULLs as distinct.
+    """
+    __tablename__ = "mortality_targets"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    year = Column(Integer, nullable=False, index=True)
+    species = Column(SQLEnum(SpeciesType), nullable=False)
+    category_id = Column(Integer, ForeignKey("categories.id"), nullable=True)
+    target_pct = Column(Numeric(5, 2), nullable=False)
+    updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

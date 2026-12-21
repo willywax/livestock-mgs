@@ -245,6 +245,17 @@ New enums: `ServiceType {natural, ai}`, `PDResult {pregnant, open, repeat}`, `Re
 - `old_mother_tag`, `new_mother_tag: String(100) ?`; `age_checked: Boolean !` (False = a birth date was unknown, so the gestation-gap check did not run); `note: Text ?`.
 - `changed_by: Integer ! [FK users.id]`; `changed_at: DateTime(timezone=True) !`. Written only by `POST /api/animals/{id}/dam` (admin). Append-only.
 
+## herd_opening / HerdOpening (new table 2026-12-21, created by `create_all`; also migrations/add_mortality_year.sql; decision 0016)
+- `id: Integer ! [PK]`; `year: Integer ! [IX ix_herd_opening_year]`; `location_id: Integer ! [FK locations.id]`; `species: Enum(SpeciesType) !`; `category_id: Integer ! [FK categories.id]`.
+- `head: Integer !` (head on 1 Jan); `source: String(20) !` (`opening_balance` = 1 Jan opening balances, `reconstructed` = event snapshot at 31 Dec + register category transitions).
+- `computed_at: DateTime(timezone=True) ? [server default now()]`; `computed_by: Integer ? [FK users.id]`.
+- Unique `uq_herd_opening` (year, location_id, species, category_id). Written by `services/herd_opening.py` only (insert-or-skip on first use; delete + insert on admin rebuild, or automatically when 1 Jan opening balances now exist for a farm/species whose rows were reconstructed). Recomputable, so safe to drop.
+
+## mortality_targets / MortalityTarget (new table 2026-12-21, created by `create_all`; also migrations/add_mortality_year.sql; decision 0016)
+- `id: Integer ! [PK]`; `year: Integer ! [IX]`; `species: Enum(SpeciesType) !`; `category_id: Integer ? [FK categories.id]` (NULL = whole species); `target_pct: Numeric(5,2) !` (0-100).
+- `updated_by: Integer ? [FK users.id]`; `updated_at: DateTime(timezone=True) ? [server default now(), onupdate now()]`.
+- No DB unique constraint: PostgreSQL treats NULL category as distinct, so `routers/mortality.py` `_check_target` refuses duplicates (409) and a category of another species (400).
+
 ## bcs_records / BCSRecord
 - `id: Integer ! [PK; IX]`; `animal_id: Integer ! [FK animals.id; IX]`; `score_date: Date !`; `bcs: Numeric(3,1) !`; `scored_by: String(255) ?`; `notes: Text ?`.
 - `created_by: Integer ? [FK users.id]`; `created_at: DateTime(timezone=True)`.

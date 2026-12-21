@@ -163,6 +163,17 @@ from schemas.mortality import (  # noqa: F401
     MortalityReportResponse,
     MortalityThresholdResponse,
     MortalityThresholdUpdate,
+    MortalityCalfLoss,
+    MortalityCategoryKey,
+    MortalityCategoryRow,
+    MortalityCauseCell,
+    MortalityCumulativePoint,
+    MortalitySeriesBucket,
+    MortalityTiles,
+    MortalityTargetCreate,
+    MortalityTargetUpdate,
+    MortalityTargetResponse,
+    HerdOpeningRow,
 )
 from schemas.transitions import (  # noqa: F401
     BulkConfirmRequest,

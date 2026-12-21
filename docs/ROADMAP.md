@@ -10,6 +10,8 @@ Sizes: S = under a day, M = a few days, L = a week or more (estimates, Unverifie
 | R10 | Frontend tests and CI workflow (needs approval) | M | K15 | |
 | R12 | (done 2026-11-08, branch `ft/animal-detail`) Animal detail page for reproduction/profile; remaining: browser verification with real data and a GCS bucket | S | K22, K25 | Needs `GCS_BUCKET_NAME` configured for photos |
 | R13 | Backend: species-aware gestation default (sheep 147, goat 150) instead of the 283-day constant. The `species` filter on `/analytics/reproduction` and removal of the browser-side KPI maths were done 2026-11-20 (uncommitted at the time) | S | K23, K24 | Additive backend change |
+| R15 | Year close: carry closing balances (from `stock_levels` or the snapshot) into opening balances dated 1 Jan and lock the past year against edits, admins included; then rebuild `herd_opening` for the new year | M | decision 0016 | Touches daily-log lock rules and opening balances (`routers/daily_logs.py`, `routers/opening_balances.py`); needs a plan and owner approval |
+| R16 | Mortality dashboard UI for the calendar-year fields (tiles, by category, series, cumulative vs last year, cause matrix, calf loss, insights) and a targets editor in Settings | M | decision 0016 | Backend done on `feat/mortality`; frontend only |
 | R11 | Chemical rotation policy/inventory and notifications | L | PRD backlog | |
 | R14 | Optional follow-up to decision 0012: break up the largest modules (`routers/daily_logs.py`, `routers/reports.py` analytics handler, `services/animal_sync.py`); tidy cross-module underscore imports | M | maintainability | Behaviour-neutral; verify with the OpenAPI/DDL diff method in decision 0012 |
 

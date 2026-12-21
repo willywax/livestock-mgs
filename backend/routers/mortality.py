@@ -6,13 +6,19 @@ from typing import List, Optional
 from auth import require_roles
 from database import get_db
 from fastapi import APIRouter, Depends, HTTPException
-from models import DailyLog, DeathCause, Event, EventType, Location, MortalityThreshold, SpeciesType, User, UserRole
-from schemas import DeathCauseCreate, DeathCauseResponse, DeathCauseUpdate, MortalityReportResponse, MortalityThresholdResponse, MortalityThresholdUpdate
+from models import Category, DailyLog, DeathCause, Event, EventType, HerdOpening, Location, MortalityTarget, MortalityThreshold, SpeciesType, User, UserRole
+from schemas import (
+    DeathCauseCreate, DeathCauseResponse, DeathCauseUpdate, HerdOpeningRow, MortalityReportResponse,
+    MortalityTargetCreate, MortalityTargetResponse, MortalityTargetUpdate, MortalityThresholdResponse,
+    MortalityThresholdUpdate,
+)
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.common import _ANY_ROLE
+from services.herd_opening import rebuild_herd_opening
+from services.mortality_analytics import year_analytics
 from services.stock_snapshot import build_stock_snapshot
 
 router = APIRouter()
@@ -118,16 +124,46 @@ async def update_mortality_thresholds(
                             .execution_options(populate_existing=True))).scalars().all()
 
 
+BUCKETS = ("day", "week", "month")
+
+
 @router.get("/reports/mortality", response_model=MortalityReportResponse)
 async def mortality_report(
-    date_from: date, date_to: date,
+    date_from: Optional[date] = None, date_to: Optional[date] = None,
     location_id: Optional[int] = None,
     species: Optional[SpeciesType] = None,
+    year: Optional[int] = None,
+    as_of: Optional[date] = None,
+    farm: Optional[int] = None,
+    category_id: Optional[int] = None,
+    bucket: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles(*_ANY_ROLE)),
 ):
+    """Mortality report. date_from/date_to drive the original fields (unchanged); year/as_of drive the
+    calendar-year analytics added in decision 0016. `farm` is an alias of `location_id`."""
+    today = date.today()
+    if farm is not None and location_id is not None and farm != location_id:
+        raise HTTPException(status_code=400, detail="farm and location_id disagree")
+    location_id = location_id if location_id is not None else farm
+    if bucket is not None and bucket not in BUCKETS:
+        raise HTTPException(status_code=400, detail="bucket must be day, week or month")
+    if year is None:
+        year = as_of.year if as_of is not None else today.year
+    if year > today.year or year < 2000:
+        raise HTTPException(status_code=400, detail="year must be between 2000 and the current year")
+    if as_of is None:
+        as_of = today if year == today.year else date(year, 12, 31)
+    if as_of.year != year:
+        raise HTTPException(status_code=400, detail="as_of must fall inside year")
+    if (date_from is None) != (date_to is None):
+        raise HTTPException(status_code=400, detail="Give both date_from and date_to, or neither")
+    if date_from is None:
+        date_from, date_to = date(year, 1, 1), as_of
     if date_from > date_to:
         raise HTTPException(status_code=400, detail="date_from must not be after date_to")
+    analytics = await year_analytics(db, year=year, as_of=as_of, location_id=location_id, species=species,
+                                     category_id=category_id, bucket=bucket, user_id=current_user.id, today=today)
     opening = await build_stock_snapshot(db, date_from, location_id)
     closing = await build_stock_snapshot(db, date_to, location_id)
     stocks = {}
@@ -199,4 +235,109 @@ async def mortality_report(
         by_cause=[dict(cause_name=name, count=count, pct_of_total=round(count / total * 100, 2) if total else 0)
                   for name, count in sorted(causes.items(), key=lambda pair: (pair[0].lower() == "unknown", -pair[1], pair[0]))],
         by_month=list(months.values()), flagged=[row for row in farms if row["is_alert"]],
+        **analytics,
     )
+
+
+# ---------- Mortality targets (admin CRUD) ----------
+
+async def _check_target(db, species, category_id, year, exclude_id=None):
+    if category_id is not None:
+        category = await db.get(Category, category_id)
+        if category is None:
+            raise HTTPException(status_code=404, detail="Category not found")
+        if category.species != species:
+            raise HTTPException(status_code=400, detail="Category belongs to another species")
+    query = select(MortalityTarget).where(MortalityTarget.year == year, MortalityTarget.species == species)
+    query = query.where(MortalityTarget.category_id.is_(None) if category_id is None
+                        else MortalityTarget.category_id == category_id)
+    clash = next((row for row in (await db.execute(query)).scalars().all() if row.id != exclude_id), None)
+    if clash is not None:
+        raise HTTPException(status_code=409, detail="A target for this year, species and category already exists")
+
+
+@router.get("/mortality-targets", response_model=List[MortalityTargetResponse])
+async def list_mortality_targets(
+    year: Optional[int] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(*_ANY_ROLE)),
+):
+    query = select(MortalityTarget).order_by(MortalityTarget.year, MortalityTarget.species, MortalityTarget.category_id)
+    if year is not None:
+        query = query.where(MortalityTarget.year == year)
+    return (await db.execute(query)).scalars().all()
+
+
+@router.post("/mortality-targets", response_model=MortalityTargetResponse)
+async def create_mortality_target(
+    data: MortalityTargetCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+):
+    await _check_target(db, data.species, data.category_id, data.year)
+    target = MortalityTarget(**data.model_dump(), updated_by=current_user.id)
+    db.add(target)
+    await db.commit()
+    await db.refresh(target)
+    return target
+
+
+async def _get_target(db, target_id):
+    target = await db.get(MortalityTarget, target_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Mortality target not found")
+    return target
+
+
+@router.put("/mortality-targets/{target_id}", response_model=MortalityTargetResponse)
+async def update_mortality_target(
+    target_id: int, data: MortalityTargetUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+):
+    target = await _get_target(db, target_id)
+    changes = data.model_dump(exclude_unset=True)
+    await _check_target(db, changes.get("species", target.species), changes.get("category_id", target.category_id),
+                        changes.get("year", target.year), exclude_id=target.id)
+    for key, value in changes.items():
+        setattr(target, key, value)
+    target.updated_by = current_user.id
+    await db.commit()
+    await db.refresh(target)
+    return target
+
+
+@router.delete("/mortality-targets/{target_id}")
+async def delete_mortality_target(
+    target_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+):
+    await db.delete(await _get_target(db, target_id))
+    await db.commit()
+    return {"message": "Mortality target deleted"}
+
+
+# ---------- Head on 1 January ----------
+
+@router.get("/herd-opening", response_model=List[HerdOpeningRow])
+async def list_herd_opening(
+    year: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(*_ANY_ROLE)),
+):
+    """Saved 1 Jan rows for a year (empty until a report or a rebuild has computed them)."""
+    return (await db.execute(select(HerdOpening).where(HerdOpening.year == year)
+                             .order_by(HerdOpening.location_id, HerdOpening.species, HerdOpening.category_id))).scalars().all()
+
+
+@router.post("/admin/herd-opening/{year}/rebuild", response_model=List[HerdOpeningRow])
+async def rebuild_herd_opening_route(
+    year: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+):
+    if year < 2000 or year > date.today().year:
+        raise HTTPException(status_code=400, detail="year must be between 2000 and the current year")
+    await rebuild_herd_opening(db, year, current_user.id)
+    return await list_herd_opening(year, db, current_user)

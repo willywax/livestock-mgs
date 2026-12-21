@@ -108,3 +108,15 @@ The requested navigation includes future routes `/stock`, `/reports/sales`, and 
 - `conception_rate` mixes PD_TEST event counts (per animal tested, `Event.count`) with per-cycle PD results. `abortion_rate` is still cycle-only, and `avg_calving_interval_days` is still cycle-only, so on ranches that do not use cycles they stay empty.
 - `open_cows` counts active registered female animals in a Koo category that are not pregnant, so it is 0 if the register has none in that category (stock counts and the register are separate). Whether this was the cause of the reported "0 open cows" was not confirmed.
 - Release `8fcc4ca` passed the SQLite suite, production build and read-only production KPI queries. Interactive browser workflows were not tested.
+
+## Mortality year (2026-12-21, decision 0016)
+- Saved `herd_opening` rows are rebuilt automatically only when 1 Jan opening balances (a year close) appear later for a farm and species whose rows were reconstructed. They are not recomputed when last year's events are edited later; an admin must call `POST /api/admin/herd-opening/{year}/rebuild`. The report shows `herd_opening_source` but not when the rows were computed (see `GET /api/herd-opening`).
+- The report is a GET that can write: the first request for a year (by any role) saves that year's and last year's 1 Jan rows.
+- Each report reads every event of this year and last year and every register transition up to `as_of`; unmeasured on production volumes (Unverified).
+- The year close (closing balances carried into 1 Jan opening balances, past year locked) is not implemented (ROADMAP R15). Until it is, 1 Jan head is rebuilt from events unless an admin enters 1 Jan opening balances by hand. Daily-log locks block data entry only; admins can still change a past year.
+- The original report fields (`by_species`, `by_farm`, average stock) still come from `build_stock_snapshot`, which ignores register category transitions; the new fields include them, so the two can disagree per category.
+- Calf loss covers registered calves only; a calf whose death has no linked DEATH event uses `status_changed_at` (the save time, not the death date).
+- A death recorded without a category counts in the totals and in an "Uncategorised" row with at risk 0 (rate empty).
+- Insights compare against last year only, so a farm or category with no animals last year gets no insight. Sentences are English only.
+- Because the series always runs from 1 Jan to `as_of`, the default bucket is never `month` (at most 366 days); pass `bucket=month` to get months.
+- `MortalityDashboard.jsx` does not show the new fields yet (ROADMAP R16). Verified on SQLite (18 tests) and on a throwaway PostgreSQL 16 container (tables, constraint, insert-or-skip, report service, check script, migration SQL equal to `create_all`); not exercised over HTTP on PostgreSQL or in a browser.
