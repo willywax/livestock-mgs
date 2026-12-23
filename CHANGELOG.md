@@ -1,5 +1,9 @@
 # Changelog
 
+## chore/release-2026-12 (2026-12-23)
+- Release prep, no feature changes: `docs/RELEASE_2026-12.md` (migration order and status, backfill dry-run/real order, env vars, deploy order, smoke tests).
+- Death reviews start at `REVIEWS_START_DATE` (EAT date, decision 0020 point 11): deaths logged before it get no automatic review (also when edited later, which previously created an instantly overdue review), show "not reviewed (pre-review)" and never count as due/overdue. Unset or invalid = reviews off. Tests in `tests/test_death_reviews.py`; `tests/conftest.py` sets 2000-01-01.
+
 ## feat/death-review (2026-12-23)
 - Death reviews (decision 0020, R22): every new death gets one PENDING review per animal, due `logged_at + 3 days`, created in the death's transaction on all six write paths. Stillbirths/abortions: no auto review, admin opens one from the dam's cycle.
 - Undo removes pending reviews; a draft/submitted review blocks it (409) until deleted with a reason. Admin review form (Cause, Illness, Treatment prefilled from the farm health log, Circumstances, Prevention + actions, Evidence); save draft; submit needs confirmed cause, cause group, preventable and locks; later edits need a reason and are logged with before/after.

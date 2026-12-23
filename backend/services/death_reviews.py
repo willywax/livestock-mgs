@@ -6,7 +6,13 @@
 * Undo paths call `guard_death_removal` first: a DRAFT or SUBMITTED review blocks the undo (422).
 * Reports read the cause through `cause_heads`: a SUBMITTED review's confirmed cause replaces the
   logged cause for the head it covers; everything else keeps the logged cause.
+* Reviews start at REVIEWS_START_DATE (go-live, EAT date, YYYY-MM-DD). A death logged before it is
+  "pre-review": it never gets an automatic review, and a review an admin opens on it never counts as
+  overdue. Unset or invalid = reviews switched off (every death is pre-review), so a release without
+  the setting cannot flood the dashboard with overdue reviews.
 """
+import logging
+import os
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Dict, Iterable, List, Optional
@@ -22,6 +28,10 @@ from models import (
 )
 
 REVIEW_DUE = timedelta(days=3)
+START_ENV = 'REVIEWS_START_DATE'
+EAT = timezone(timedelta(hours=3))  # same as services.herd_opening.EAT
+logger = logging.getLogger(__name__)
+_warned = set()
 STATUSES = ('PENDING', 'DRAFT', 'SUBMITTED')
 CHOICES = {
     'cause_source': ('OBSERVED', 'VET', 'POST_MORTEM', 'LAB'),
@@ -56,8 +66,52 @@ def aware(stamp: Optional[datetime]) -> Optional[datetime]:
     return stamp
 
 
-def is_overdue(review: DeathReview, now: Optional[datetime] = None) -> bool:
-    return review.status != 'SUBMITTED' and (now or utc_now()) > aware(review.due_at)
+def reviews_start_date() -> Optional[date]:
+    """REVIEWS_START_DATE as a date, read on every call (tests and config changes need no restart)."""
+    raw = (os.environ.get(START_ENV) or '').strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        if raw not in _warned:
+            _warned.add(raw)
+            logger.error("%s is not a YYYY-MM-DD date; death reviews are switched off", START_ENV)
+        return None
+
+
+def eat_day(stamp: Optional[datetime]) -> Optional[date]:
+    stamp = aware(stamp)
+    return stamp.astimezone(EAT).date() if stamp else None
+
+
+def pre_review_on(day: Optional[date]) -> bool:
+    """True when a death logged (or a birth loss dated) on `day` is before reviews started."""
+    start = reviews_start_date()
+    return start is None or day is None or day < start
+
+
+def is_overdue(review: DeathReview, now: Optional[datetime] = None, pre_review: bool = False) -> bool:
+    return not pre_review and review.status != 'SUBMITTED' and (now or utc_now()) > aware(review.due_at)
+
+
+async def pre_review_by_review(db, review_ids: Iterable[int]) -> Dict[int, bool]:
+    """review id -> True when every death it covers is pre-review (it then never counts as overdue)."""
+    review_ids = list(set(review_ids))
+    if not review_ids:
+        return {}
+    rows = (await db.execute(
+        select(DeathReviewDeath.review_id, DeathReviewDeath.event_id, Event.logged_at, Event.created_at,
+               DeathReviewDeath.cycle_id, ReproductiveCycle.actual_calving_date)
+        .outerjoin(Event, Event.id == DeathReviewDeath.event_id)
+        .outerjoin(ReproductiveCycle, ReproductiveCycle.id == DeathReviewDeath.cycle_id)
+        .where(DeathReviewDeath.review_id.in_(review_ids)))).all()
+    out = {rid: True for rid in review_ids}
+    for rid, event_id, logged_at, created_at, cycle_id, calved in rows:
+        day = eat_day(logged_at or created_at) if event_id is not None else calved if cycle_id is not None else None
+        if not pre_review_on(day):
+            out[rid] = False
+    return out
 
 
 def _plain(value):
@@ -139,7 +193,10 @@ async def sync_pending_reviews(db, event: Event, user_id: Optional[int] = None) 
     missing = sorted(subjects - have)
     if not missing:
         return
-    logged = aware(await db.scalar(select(Event.logged_at).where(Event.id == event.id))) or utc_now()
+    stamps = (await db.execute(select(Event.logged_at, Event.created_at).where(Event.id == event.id))).one()
+    logged = aware(stamps[0] or stamps[1]) or utc_now()
+    if pre_review_on(eat_day(logged)):
+        return  # logged before reviews started (or reviews are off): no automatic review
     for animal_id in missing:
         review = DeathReview(status='PENDING', due_at=logged + REVIEW_DUE, created_by=user_id, locked=False)
         review.deaths.append(DeathReviewDeath(event_id=event.id, animal_id=animal_id))
@@ -434,12 +491,14 @@ async def serialize_reviews(db, reviews: List[DeathReview], now: Optional[dateti
     items = await _death_items(db, links)
     causes = await _names(db, DeathCause, [r.confirmed_cause_id for r in reviews])
     users = await _names(db, User, [r.submitted_by for r in reviews])
+    pre = await pre_review_by_review(db, [r.id for r in reviews])
     out = []
     for r in reviews:
         deaths = [items[link.id] for link in r.deaths]
         dates = [d['death_date'] for d in deaths if d['death_date']]
         out.append(dict(
-            id=r.id, status=r.status, locked=r.locked, overdue=is_overdue(r, now), due_at=aware(r.due_at),
+            id=r.id, status=r.status, locked=r.locked, pre_review=pre.get(r.id, True),
+            overdue=is_overdue(r, now, pre.get(r.id, True)), due_at=aware(r.due_at),
             submitted_at=aware(r.submitted_at), submitted_by=r.submitted_by, submitted_by_name=users.get(r.submitted_by),
             confirmed_cause_id=r.confirmed_cause_id, confirmed_cause_name=causes.get(r.confirmed_cause_id),
             is_group=len(deaths) > 1, deaths=deaths, death_date=min(dates) if dates else None,
@@ -490,11 +549,14 @@ async def list_reviews(db, status: Optional[str] = None) -> List[dict]:
 
 
 async def review_summary(db) -> dict:
+    """Counts by status; `due` and `overdue` leave out pre-review reviews (they are never due)."""
     now = utc_now()
     counts = dict(pending=0, draft=0, submitted=0, overdue=0, due=0)
-    for status, due_at in (await db.execute(select(DeathReview.status, DeathReview.due_at))).all():
+    rows = (await db.execute(select(DeathReview.id, DeathReview.status, DeathReview.due_at))).all()
+    pre = await pre_review_by_review(db, [rid for rid, status, _ in rows if status != 'SUBMITTED'])
+    for rid, status, due_at in rows:
         counts[status.lower()] += 1
-        if status != 'SUBMITTED':
+        if status != 'SUBMITTED' and not pre.get(rid, True):
             if now > aware(due_at):
                 counts['overdue'] += 1
             else:
@@ -551,11 +613,13 @@ async def reviews_by_death(db, event_ids: Iterable[int]) -> Dict[tuple, dict]:
         .outerjoin(User, User.id == DeathReview.submitted_by)
         .where(DeathReviewDeath.event_id.in_(event_ids)))).all()
     now = utc_now()
+    pre = await pre_review_by_review(db, [row[2].id for row in rows])
     out = {}
     for event_id, animal_id, review, cause, submitter in rows:
         submitted = review.status == 'SUBMITTED'
         out[(event_id, animal_id)] = dict(
-            review_id=review.id, review_state=review.status.lower(), review_overdue=is_overdue(review, now),
+            review_id=review.id, review_state=review.status.lower(),
+            review_overdue=is_overdue(review, now, pre.get(review.id, True)),
             review_status='reviewed' if submitted else 'unreviewed',
             confirmed_cause_id=review.confirmed_cause_id if submitted else None,
             cause_confirmed=cause if submitted else None,

@@ -8,6 +8,8 @@ import sys
 
 os.environ["JWT_SECRET"] = "test-secret-key"
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
+# Death reviews start at go-live (decision 0020); tests that need another date monkeypatch it.
+os.environ["REVIEWS_START_DATE"] = "2000-01-01"
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

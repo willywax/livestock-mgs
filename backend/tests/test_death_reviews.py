@@ -352,3 +352,53 @@ async def test_people_crud_and_deactivate(client, db_session):
     assert len((await client.get('/api/people', headers=auth('viewer'))).json()) == 1
     assert (await client.put('/api/people/999', json={'active': True}, headers=auth('admin'))).status_code == 404
     assert await db_session.scalar(select(func.count()).select_from(DeathReview)) == 0
+
+
+# ------------------------------------------------------------------ REVIEWS_START_DATE (go-live)
+
+async def test_deaths_logged_before_go_live_are_pre_review(client, db_session, monkeypatch):
+    from services.herd_opening import eat_today
+    monkeypatch.setenv('REVIEWS_START_DATE', (eat_today() + timedelta(days=1)).isoformat())
+    a, b = await animal(db_session, 'OLD-1'), await animal(db_session, 'OLD-2')
+    log = await make_daily_log(db_session, FARM_ID, DAY)
+    event = (await post_event(client, log, **death(a))).json()
+    assert await reviews(db_session) == []
+    row = await review_for(client, event['id'], a.id)
+    assert (row['review_id'], row['review_state'], row['review_status']) == (None, 'pre_review', 'unreviewed')
+    record = (await client.get(f"/api/deaths/{event['id']}", headers=auth('viewer'))).json()
+    assert record['review'] is None and record['death']['review_state'] == 'pre_review'
+    # Editing an old death later (e.g. fixing its tags) still creates no review.
+    r = await client.put(f"/api/events/{event['id']}", headers=auth('admin'), json={'animal_tags': 'OLD-1, OLD-2', 'count': 2})
+    assert r.status_code == 200, r.text
+    assert await reviews(db_session) == []
+    # An admin may still open one by hand; it never counts as overdue.
+    opened = (await client.post('/api/death-reviews', json={'deaths': [{'event_id': event['id'], 'animal_id': b.id}]},
+                                headers=auth('admin'))).json()
+    await db_session.execute(update(DeathReview).values(due_at=datetime.now(timezone.utc) - timedelta(days=30)))
+    await db_session.commit()
+    detail = (await client.get(f"/api/death-reviews/{opened['id']}", headers=auth('viewer'))).json()
+    assert detail['pre_review'] and not detail['overdue']
+    summary = (await client.get('/api/death-reviews/summary', headers=auth('viewer'))).json()
+    assert (summary['pending'], summary['due'], summary['overdue']) == (1, 0, 0)
+    assert (await client.get('/api/death-reviews', params={'status': 'overdue'}, headers=auth('viewer'))).json() == []
+    assert not (await review_for(client, event['id'], b.id))['review_overdue']
+
+    # From go-live on, new deaths get their review as usual.
+    monkeypatch.setenv('REVIEWS_START_DATE', eat_today().isoformat())
+    c = await animal(db_session, 'NEW-1')
+    new = (await post_event(client, await make_daily_log(db_session, FARM_ID, date(2026, 3, 11)), **death(c))).json()
+    row = await review_for(client, new['id'], c.id)
+    assert row['review_id'] and row['review_state'] == 'pending'
+    assert (await client.get(f"/api/death-reviews/{row['review_id']}", headers=auth('viewer'))).json()['pre_review'] is False
+
+
+@pytest.mark.parametrize('value', [None, '', '23/12/2026'])
+async def test_reviews_off_without_a_valid_start_date(client, db_session, monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv('REVIEWS_START_DATE', raising=False)
+    else:
+        monkeypatch.setenv('REVIEWS_START_DATE', value)
+    beast = await animal(db_session, 'OFF-1')
+    event = (await post_event(client, await make_daily_log(db_session, FARM_ID, DAY), **death(beast))).json()
+    assert await reviews(db_session) == []
+    assert (await review_for(client, event['id'], beast.id))['review_state'] == 'pre_review'

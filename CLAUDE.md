@@ -4,7 +4,7 @@ The Herd Tag Registry integration was REMOVED (docs/decisions/0007). Table `regi
 Snapshot facts come from source; deployment state is Unverified. Standalone summary for other AI sessions: [PROJECT_CONTEXT](docs/PROJECT_CONTEXT.md).
 
 ## Commands
-Configure `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `REACT_APP_BACKEND_URL` (and optionally `GCS_BUCKET_NAME` for animal photos) via the shell/environment. Never paste values into files, docs or chat.
+Configure `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `REACT_APP_BACKEND_URL` (and optionally `GCS_BUCKET_NAME` for animal photos and review files, `REVIEWS_START_DATE` for the death review go-live date; unset = reviews off) via the shell/environment. Never paste values into files, docs or chat.
 | Purpose | Command (from) | Status |
 |---|---|---|
 | Import smoke test | `python -c "import server"` (backend; set dummy `DATABASE_URL` and `JWT_SECRET` in the shell first) | works (2026-12-23, 167 /api routes). Starts nothing and connects to nothing, but proves imports/routes load. Other test modules are live-HTTP (off-limits) |

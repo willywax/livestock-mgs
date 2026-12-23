@@ -84,7 +84,7 @@ The board covers active registered females, with overlapping categories rather t
 - Drill-down contract: the death list's `total_head` for the same filters equals the dashboard number.
 
 ## Death reviews (decision 0020)
-- Every new death gets one review per dead animal, status PENDING, due 3 days after it was logged (`logged_at + 3 days`). Deaths logged before reviews existed get none; an admin can open one from the death record.
+- Every new death gets one review per dead animal, status PENDING, due 3 days after it was logged (`logged_at + 3 days`). Reviews start at the go-live date `REVIEWS_START_DATE`. A death logged before it is "not reviewed (pre-review)": no automatic review (even when edited later), and a review an admin opens on it never counts as due or overdue. Without a valid date, reviews are off.
 - Stillbirths and abortions get no automatic review; an admin can open one from the dam's breeding cycle ("Review this loss").
 - Overdue = not submitted and the due time has passed. Dashboard shows "Reviews due" (not submitted, not yet due) and red "Overdue"; admins also see a banner.
 - Only admins fill in reviews. Saving makes it DRAFT. Submit needs a confirmed cause (from the cause list), a cause group and preventable (yes / likely / no), then locks it. A locked review can still be corrected, but every change needs a reason and is logged with before/after values.

@@ -66,12 +66,16 @@ export function toPayload(form, treatments) {
   return body;
 }
 
+// Death list / record label for a death with no review.
+export const PRE_REVIEW_LABEL = 'not reviewed (pre-review)';
+
 // What a review covers, for lists: "R-1, R-2" or "calf of DAM-1".
 export const deathTags = (review) => review.deaths.map((d) => d.tag).join(', ');
 
 export function reviewState(review) {
   if (review.overdue) return { text: 'Overdue', tone: 'bg-red-100 text-red-800' };
   if (review.status === 'SUBMITTED') return { text: 'Submitted', tone: 'bg-emerald-100 text-emerald-800' };
+  if (review.pre_review) return { text: `${review.status === 'DRAFT' ? 'Draft' : 'Pending'} (pre-review)`, tone: 'bg-slate-100 text-slate-600' };
   if (review.status === 'DRAFT') return { text: 'Draft', tone: 'bg-amber-100 text-amber-800' };
   return { text: 'Pending', tone: 'bg-slate-100 text-slate-800' };
 }

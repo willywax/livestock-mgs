@@ -156,7 +156,7 @@ Domain: counts-based inventory for cattle, sheep and goats across several farms;
 Persisted category names come from `backend/seed_data.py`: do not rename. More terms: `docs/context/glossary.md`.
 
 ## 8. Commands
-Env var NAMES only: `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `REACT_APP_BACKEND_URL`, `GCS_BUCKET_NAME` (optional), `TEMP_TAG_MAX_DAYS` (default 45), `ABORTION_RETAG_DAYS` (default 30), `INTERNAL_JOB_AUDIENCE`, `INTERNAL_JOB_SERVICE_ACCOUNTS` (close-year job); frontend tooling `ENABLE_HEALTH_CHECK`, `ENABLE_VISUAL_EDITS`, `WDS_SOCKET_PORT`; container `PORT`. Obsolete and inert: `REGISTRY_*`, `INTERNAL_SYNC_AUDIENCE`, `SYNC_ALLOWED_SERVICE_ACCOUNTS`.
+Env var NAMES only: `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `REACT_APP_BACKEND_URL`, `GCS_BUCKET_NAME` (optional), `REVIEWS_START_DATE` (death review go-live date; unset = reviews off), `TEMP_TAG_MAX_DAYS` (default 45), `ABORTION_RETAG_DAYS` (default 30), `INTERNAL_JOB_AUDIENCE`, `INTERNAL_JOB_SERVICE_ACCOUNTS` (close-year job); frontend tooling `ENABLE_HEALTH_CHECK`, `ENABLE_VISUAL_EDITS`, `WDS_SOCKET_PORT`; container `PORT`. Obsolete and inert: `REGISTRY_*`, `INTERNAL_SYNC_AUDIENCE`, `SYNC_ALLOWED_SERVICE_ACCOUNTS`.
 
 Safe database workflow (CLAUDE.md): tests force SQLite in memory; anything needing real PostgreSQL uses only the Neon `dev-ai` branch (its `DATABASE_URL` comes from the owner's VS Code environment; never open, print or paste it) or the Docker test DB; never production.
 

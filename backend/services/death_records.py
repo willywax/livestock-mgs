@@ -294,11 +294,14 @@ async def death_record(db, event_id: int, animal_id: Optional[int]):
 
 async def attach_reviews(db, rows):
     """Fill each row's review fields; a submitted confirmed cause becomes the row's cause_id."""
-    from services.death_reviews import reviews_by_death
+    from services.death_reviews import pre_review_on, reviews_by_death
     found = await reviews_by_death(db, [row['id'] for row in rows])
     for row in rows:
         review = found.get((row['id'], row['animal_id']))
         if review is None:
+            # Logged before REVIEWS_START_DATE: shown as "not reviewed (pre-review)", never due.
+            if pre_review_on(row['logged_date']):
+                row['review_state'] = 'pre_review'
             continue
         confirmed_id = review.pop('confirmed_cause_id')
         row.update(review)

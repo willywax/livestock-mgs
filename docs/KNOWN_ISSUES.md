@@ -104,7 +104,7 @@ Best-effort sync of non-birth daily-log events to the register, verified on SQLi
 - A register status edit from `dead` back to `active` (`PUT /api/animals/{id}`) changes only the animal; the DEATH event, and so its review, stays. This was already true for the event before reviews.
 - A birth-loss review points at its cycle without a foreign key. If that abortion is reverted (cycle reopened or removed), the review stays and shows "record removed" or the cycle's new state; nothing blocks the revert.
 - Overdue is computed on read with server UTC time; no reminder or notification is sent. A review opened by hand is due 3 days after opening, not after the death.
-- Deaths logged before this release have no review; dashboard counts start from release.
+- Reviews start at `REVIEWS_START_DATE`; if it is unset or invalid, reviews are off and every death shows "not reviewed (pre-review)" (an error is logged once). A death logged before that date never gets an automatic review, even when edited. The `review_status` filter still lists pre-review deaths under "unreviewed".
 - The year analytics' "previous year" data use confirmed causes too, so last year's cause figures change when an old review is submitted (no stale flag; causes are not in `herd_opening`).
 - `add_death_reviews.sql`, the JSONB `signs` column and the partial unique indexes were checked on SQLite only (create_all); not yet on PostgreSQL (dev-ai first). File upload/sign/delete against Cloud Storage was not run (only the 503 path without `GCS_BUCKET_NAME` is reachable offline). Browser checks of the new pages were not done.
 

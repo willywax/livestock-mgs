@@ -33,4 +33,6 @@ test('overdue wins over the stored status', () => {
   expect(reviewState({ status: 'DRAFT', overdue: true }).text).toBe('Overdue');
   expect(reviewState({ status: 'SUBMITTED', overdue: false }).text).toBe('Submitted');
   expect(reviewState({ status: 'PENDING', overdue: false }).text).toBe('Pending');
+  expect(reviewState({ status: 'DRAFT', overdue: false, pre_review: true }).text).toBe('Draft (pre-review)');
+  expect(reviewState({ status: 'SUBMITTED', overdue: false, pre_review: true }).text).toBe('Submitted');
 });

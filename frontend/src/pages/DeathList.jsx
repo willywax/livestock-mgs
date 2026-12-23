@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { createDeathReview, exportDeaths, getCategories, getDeaths, getLocations } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { PRE_REVIEW_LABEL } from '../lib/deathReviews';
 import { deathsSearch, recordUrl, searchToFilters } from '../lib/deathLinks';
 import { DEATH_TYPES } from '../components/DeathFields';
 import { Button } from '../components/ui/button';
@@ -35,7 +36,7 @@ function cell(row, key) {
   if (key === 'death_type') return label(row.death_type) || '—';
   if (key === 'treated') return row.treated ? `yes${row.treated_by ? ` (${row.treated_by})` : ''}` : 'no';
   if (key === 'review_status') {
-    if (!row.review_id) return 'none';
+    if (!row.review_id) return row.review_state === 'pre_review' ? <span className="text-muted-foreground">{PRE_REVIEW_LABEL}</span> : 'none';
     const text = row.review_overdue ? 'overdue' : row.review_state;
     return <Link to={`/death-reviews/${row.review_id}`} onClick={(e) => e.stopPropagation()}
       className={`underline ${row.review_overdue ? 'font-medium text-red-700' : ''}`}>{text}</Link>;

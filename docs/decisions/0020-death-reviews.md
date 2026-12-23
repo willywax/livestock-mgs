@@ -16,13 +16,14 @@ Decision 0019 made every new death tagged and structured, and left review placeh
 8. **Treatment prefill.** No per-animal treatment records exist (decision 0019), so the form offers the farm's health events (product, dosage, date) for the animal's species and category between first sick (else `sick_since`, else 30 days before) and the death, saved as `HEALTH_LOG` rows that stay editable. The animal's health notes are shown for reference only.
 9. **People** (`people`) are a plain list for "treated by" and action owners: admin creates and edits, any role reads, deactivate instead of delete.
 10. **Plain strings, not PostgreSQL enums**, for every status and choice column, checked in the service. New values need no enum migration.
-11. **Storage.** Review files reuse the animal-photo Google Cloud Storage helpers, now in `services/gcs_storage.py` (routers cannot import each other). PDF is accepted for vet and lab reports.
+11. **Go-live date** (added on `chore/release-2026-12`). Reviews start at `REVIEWS_START_DATE` (EAT date). A death whose `logged_at` (else `created_at`) falls before it is pre-review: it never gets an automatic review, even when edited later, and a review an admin opens on it never counts as due or overdue (birth losses use the cycle's date). The date compared is when the death was logged, not when it happened, so a back-dated death entered after go-live is reviewed. Unset or invalid means reviews are off: fail safe, no flood of overdue reviews.
+12. **Storage.** Review files reuse the animal-photo Google Cloud Storage helpers, now in `services/gcs_storage.py` (routers cannot import each other). PDF is accepted for vet and lab reports.
 
 ## Who can do what
 Any signed-in role reads reviews, the summary counts and people. Only admins create, edit, submit or delete reviews, manage actions and files, and manage people.
 
 ## Not built
-No reminders or notifications for overdue reviews. No reopen (unlock) action: a submitted review is changed with a reason instead. Deaths logged before this release get no automatic review (an admin can open one from the death record). A register status edit from DEAD back to ACTIVE leaves the death event, and so its review, in place (KNOWN_ISSUES).
+No reminders or notifications for overdue reviews. No backfill: no review rows are ever created for pre-review deaths. No reopen (unlock) action: a submitted review is changed with a reason instead. Deaths logged before this release get no automatic review (an admin can open one from the death record). A register status edit from DEAD back to ACTIVE leaves the death event, and so its review, in place (KNOWN_ISSUES).
 
 ## Consequences
 Seven new tables (`migrations/add_death_reviews.sql`, also created by `create_all` at startup); nothing existing changes. Apply on `dev-ai` first. Rollback: revert the branch; the tables can stay, nothing else reads them.

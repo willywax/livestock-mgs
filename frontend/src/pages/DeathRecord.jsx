@@ -82,7 +82,8 @@ export default function DeathRecord() {
             #{record.review.id} · {record.review.overdue ? 'overdue' : record.review.state}</Link>} />
           <Row name="Confirmed cause" value={record.review.confirmed_cause} /><Row name="Preventable" value={record.review.preventable} />
           <Row name="Reviewed by" value={record.review.reviewed_by} />
-        </> : <div className="space-y-2"><p className="text-sm text-muted-foreground">No review for this death (deaths logged before reviews started have none).</p>
+        </> : <div className="space-y-2"><p className="text-sm text-muted-foreground">{death.review_state === 'pre_review'
+          ? 'Not reviewed (pre-review): logged before reviews started, so it never counts as overdue.' : 'No review for this death.'}</p>
           {user?.role === 'admin' && <Button size="sm" disabled={opening} onClick={openReview}>{opening ? 'Opening…' : 'Open a review'}</Button>}</div>}
         <h3 className="mt-4 font-medium">Change history</h3>
         <ul className="text-sm">{record.history.map((h, i) => <li key={i}>{h.action} {h.at ? new Date(h.at).toLocaleString() : ''}{h.by ? ` by ${h.by}` : ''}</li>)}</ul>
