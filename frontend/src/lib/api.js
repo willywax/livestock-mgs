@@ -286,3 +286,22 @@ export const recordAnimalDeath = (id, data) => api.post(`/animals/${id}/death`, 
 export const getDeaths = (search) => api.get(`/deaths?${search}`);
 export const getDeath = (id, animalId) => api.get(`/deaths/${id}`, { params: animalId ? { animal_id: animalId } : {} });
 export const exportDeaths = (search, format) => api.get(`/deaths/export?${search}${search ? '&' : ''}format=${format}`, { responseType: 'blob' });
+
+// People (Settings → People) and death reviews (decision 0020). Reads: any role; writes: admin.
+export const getPeople = (params) => api.get('/people', { params });
+export const createPerson = (data) => api.post('/people', data);
+export const updatePerson = (id, data) => api.put(`/people/${id}`, data);
+export const getDeathReviewSummary = () => api.get('/death-reviews/summary');
+export const getDeathReviews = (params) => api.get('/death-reviews', { params });
+export const getDeathReview = (id) => api.get(`/death-reviews/${id}`);
+export const createDeathReview = (data) => api.post('/death-reviews', data);
+export const saveDeathReview = (id, data) => api.put(`/death-reviews/${id}`, data);
+export const submitDeathReview = (id) => api.post(`/death-reviews/${id}/submit`);
+export const deleteDeathReview = (id, reason) => api.delete(`/death-reviews/${id}`, { params: reason ? { reason } : {} });
+export const getTreatmentPrefill = (id) => api.get(`/death-reviews/${id}/treatment-prefill`);
+export const addReviewAction = (id, data) => api.post(`/death-reviews/${id}/actions`, data);
+export const updateReviewAction = (id, actionId, data) => api.put(`/death-reviews/${id}/actions/${actionId}`, data);
+export const uploadReviewFile = (id, formData) => api.post(`/death-reviews/${id}/files`, formData, {
+  headers: { 'Content-Type': 'multipart/form-data' },
+});
+export const deleteReviewFile = (id, fileId) => api.delete(`/death-reviews/${id}/files/${fileId}`);

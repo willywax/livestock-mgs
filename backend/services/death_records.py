@@ -27,7 +27,7 @@ from services.mortality_analytics import add_months
 UNTAGGED = 'untagged'
 AGE_GROUPS = ('0-7d', '8-30d', '1-3m', '3-7m', '7-24m', '2y+')
 REVIEW_STATUSES = ('unreviewed', 'reviewed')
-PREVENTABLE = ('yes', 'no', 'unknown')
+PREVENTABLE = ('yes', 'likely', 'no', 'unknown')
 HEALTH_WINDOW_DAYS = 30
 COLUMNS = [  # (key, heading): list, CSV and Excel share this order
     ('tag', 'Tag'), ('species', 'Species'), ('category', 'Category'), ('sex', 'Sex'),
@@ -84,7 +84,7 @@ def check_filters(f: DeathFilters) -> DeathFilters:
         if value not in DEATH_TYPES and value != 'UNSPECIFIED':
             bad(f"Unknown death type '{value}'.")
     if f.preventable is not None and f.preventable not in PREVENTABLE:
-        bad('preventable must be yes, no or unknown.')
+        bad('preventable must be yes, likely, no or unknown.')
     if f.review_status is not None and f.review_status not in REVIEW_STATUSES:
         bad('review_status must be unreviewed or reviewed.')
     if f.sort not in SORTABLE:
@@ -144,8 +144,6 @@ def _base_query(f: DeathFilters):
         query = query.where(Event.species.in_(f.species))
     if f.category:
         query = query.where(Event.category_id.in_(f.category))
-    if f.cause_id is not None:
-        query = query.where(Event.cause_of_death_id == f.cause_id)
     if f.death_type:
         named = [t for t in f.death_type if t != 'UNSPECIFIED']
         clauses = [Event.death_type.in_(named)] if named else []
@@ -170,6 +168,8 @@ def _row(event, day, loc, farm, cat_sw, cat_en, cause_name, animal, dam_tag, hea
         age_group=age_group(birth, day), farm_id=loc, farm=farm, death_date=day, logged_date=logged,
         logging_delay_days=(logged - day).days if logged else None,
         cause_logged=cause_name or event.cause_of_death or None, cause_confirmed=None,
+        cause_logged_id=event.cause_of_death_id, cause_id=event.cause_of_death_id,
+        review_id=None, review_state=None, review_overdue=False,
         death_type=event.death_type, days_sick=sick, treated=bool((event.attending_vet or '').strip()),
         treated_by=event.attending_vet or None, dam_tag=dam_tag, review_status='unreviewed',
         preventable=None, reviewed_by=None, reviewed_at=None, review_notes=None,
@@ -203,10 +203,13 @@ async def load_rows(db, f: DeathFilters):
         remainder = (event.count or 0) - len(animals)
         if remainder > 0:
             rows.append(_row(event, day, loc, farm, cat_sw, cat_en, cause_name, None, None, remainder))
+    await attach_reviews(db, rows)
     cause = (f.cause or '').strip().lower()
     treated_by = (f.treated_by or '').strip().lower()
 
     def keep(row):
+        if f.cause_id is not None and row['cause_id'] != f.cause_id:
+            return False
         if f.sex and row['sex'] != f.sex:
             return False
         if f.age_group and row['age_group'] not in f.age_group:
@@ -250,6 +253,7 @@ async def death_record(db, event_id: int, animal_id: Optional[int]):
     dam_tag = dam.tag_number if dam else (animal.mother_tag if animal else None)
     head = 1 if animal else max((event.count or 0) - len(linked), 0)
     row = _row(event, day, loc, farm, cat_sw, cat_en, cause_name, animal, dam_tag, head)
+    await attach_reviews(db, [row])
     disease = await db.get(Disease, event.disease_id) if event.disease_id else None
     creator = await db.get(User, event.created_by) if event.created_by else None
     since = day - timedelta(days=HEALTH_WINDOW_DAYS)
@@ -279,10 +283,27 @@ async def death_record(db, event_id: int, animal_id: Optional[int]):
         animal_events=[dict(date=n.note_date, type=n.note_type.value, text=n.content) for n in notes],
         group_events=[dict(date=g.event_date, type=g.event_type.value, product=g.product_name, dosage=g.dosage,
                            head_count=g.head_count, notes=g.notes) for g in group],
-        review=None,
+        review=None if row['review_id'] is None else dict(
+            id=row['review_id'], state=row['review_state'], overdue=row['review_overdue'],
+            confirmed_cause=row['cause_confirmed'], preventable=row['preventable'],
+            reviewed_by=row['reviewed_by'], reviewed_at=row['reviewed_at'], notes=row['review_notes']),
         history=[dict(action='logged', at=event.logged_at or event.created_at,
                       by=creator.name if creator else None)],
     )
+
+
+async def attach_reviews(db, rows):
+    """Fill each row's review fields; a submitted confirmed cause becomes the row's cause_id."""
+    from services.death_reviews import reviews_by_death
+    found = await reviews_by_death(db, [row['id'] for row in rows])
+    for row in rows:
+        review = found.get((row['id'], row['animal_id']))
+        if review is None:
+            continue
+        confirmed_id = review.pop('confirmed_cause_id')
+        row.update(review)
+        if confirmed_id is not None:
+            row['cause_id'] = confirmed_id
 
 
 def _cell(key, value):

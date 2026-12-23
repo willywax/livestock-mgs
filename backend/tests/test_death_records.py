@@ -166,10 +166,13 @@ async def test_record_includes_health_window(client, db_session):
     assert rec['death']['death_type'] == 'ILLNESS' and rec['death']['sick_since'] == '2026-03-07'
     assert [e['text'] for e in rec['animal_events']] == ['Off feed']
     assert [e['product'] for e in rec['group_events']] == ['Dip']
-    assert rec['review'] is None and rec['history'][0]['action'] == 'logged' and rec['history'][0]['by'] == 'admin'
+    # Every new death gets a pending review (decision 0020); nothing is confirmed yet.
+    assert rec['review']['state'] == 'pending' and rec['review']['confirmed_cause'] is None
+    assert rec['history'][0]['action'] == 'logged' and rec['history'][0]['by'] == 'admin'
     legacy = next(r for r in (await deaths(client))['rows'] if r['tag'] == 'untagged')
     rec = (await client.get(f"/api/deaths/{legacy['id']}", headers=auth('viewer'))).json()
     assert rec['animal'] is None and rec['death']['tag'] == 'untagged' and rec['death']['head'] == 3
+    assert rec['review'] is None  # legacy deaths get no automatic review
     assert (await client.get('/api/deaths/999999', headers=auth('viewer'))).status_code == 404
     assert (await client.get(f"/api/deaths/{row['id']}", params={'animal_id': w['old'].id},
                              headers=auth('viewer'))).status_code == 404

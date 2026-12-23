@@ -1,5 +1,7 @@
 # ShambaManager — Project Context (handoff file)
 
+> Working-branch update 2026-12-23: `feat/death-review` is based on `main` at `ebed205` (death logging + death records + live dam productivity, decisions 0018-0019; not pushed or deployed). It adds death reviews (decision 0020, roadmap R22): an automatic PENDING review per dead animal due 3 days after logging, an admin review form with submit/lock and a reasoned change log, group and stillbirth/abortion reviews, follow-up actions, evidence files in Cloud Storage, Settings → People, Dashboard due/overdue counts, and reports that use the submitted confirmed cause. Seven new tables (`backend/migrations/add_death_reviews.sql`, also created by `create_all`); nothing existing changes. Not yet applied to `dev-ai` or production, and not deployed.
+
 > Working-branch update 2026-12-22: `fix/family-productivity` is based on `main` at `a49312b`. Shared live dam productivity, transactional summary refreshes, year/lifetime Family columns and `scripts.recompute_dam_summaries --dry-run` are implemented with no schema changes. See [diagnosis and write-path audit](FAMILY_PRODUCTIVITY.md) and decision 0018. This branch has not been deployed or repaired a live database; the deployment note below remains the live release.
 
 > Deployment update 2026-12-21: application commit `3c4e5de` is on `origin/main` and live on both Cloud Run services in `elitagroup`, `us-central1`, with all seven December SQL migrations applied. See [DEPLOYMENT.md](DEPLOYMENT.md) for verification and rollback. The refresh snapshot below predates this deployment.
@@ -47,7 +49,7 @@ livestock-mgs/
   backend/
     server.py               app wiring only (CORS, startup/shutdown, router registration; decision 0012)
     bootstrap.py            startup: create_all + additive DDL + seeds
-    routers/                31 endpoint modules + __init__.py (ROUTERS order matters); 148 /api routes in total
+    routers/                34 endpoint modules + __init__.py (ROUTERS order matters); 167 /api routes in total (2026-12-23)
     reports_router.py       read-only /api/reports/{calving,reproductive-status,abortions}
     services/               shared logic: stock, stock_snapshot, animal_sync, births, tag_search, calving, dam_resolution,
                             cycle_outcome, abortion_backfill, family, reproduction, transitions, mortality,
@@ -107,10 +109,10 @@ Omitted: `.venv`, `node_modules`, `frontend/build`, caches, `.git`, `.vscode/` (
 - Every business endpoint requires a JWT; public: health, login, three CSV templates. The internal close-year route uses Google OIDC instead of a JWT.
 - Frontend route guards are UI-only; backend enforcement is what counts.
 
-**Frontend routes** (`frontend/src/App.js`): `/login`, `/`, `/locations`, `/locations/:id`, `/animals`, `/animals/repeat-breeders`, `/animals/transitions`, `/animals/to-tag`, `/animals/:id`, `/reproduction`, `/reproduction/status`, `/reproduction/close-cycles` (admin), `/farm-health`, `/daily-logs`, `/daily-logs/new`, `/daily-logs/:id`, `/opening-balances`, `/reports`, `/reports/mortality`, `/reconciliation`, `/admin/users`, `/settings`; redirects `/repeat-breeders`, `/mortality`, `/users`; `*` -> `/`. Sidebar links `/stock`, `/reports/sales`, `/customers` have no route.
+**Frontend routes** (`frontend/src/App.js`): `/login`, `/`, `/locations`, `/locations/:id`, `/animals`, `/animals/repeat-breeders`, `/animals/transitions`, `/animals/to-tag`, `/animals/:id`, `/reproduction`, `/reproduction/status`, `/reproduction/close-cycles` (admin), `/farm-health`, `/daily-logs`, `/daily-logs/new`, `/daily-logs/:id`, `/opening-balances`, `/reports`, `/reports/mortality`, `/deaths`, `/deaths/:id`, `/death-reviews`, `/death-reviews/:id`, `/reconciliation`, `/admin/users`, `/settings`; redirects `/repeat-breeders`, `/mortality`, `/users`; `*` -> `/`. Sidebar links `/stock`, `/reports/sales`, `/customers` have no route.
 
 ## 6. Data model
-33 tables in the `backend/models/` package (columns in `docs/context/data-model.md`): `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`, `animals`, `animal_identifiers`, `animal_location_history`, `animal_photos`, `animal_notes`, `animal_dam_changes`, `category_transition_rules`, `category_transitions`, `event_animal_links`, `health_intervals`, `farm_health_events`, `vaccine_types`, `bull_assignments`, `reproductive_cycles`, `reproductive_cycle_changes`, `reproductive_events`, `bcs_records`, `reconciliation_sessions`, `reconciliation_entries`, `customers`, `sale_details`, `death_causes`, `mortality_thresholds`, `herd_opening`, `mortality_targets` (plus the legacy `registry_sync_outbox` in the database without a model: inert, never drop).
+40 tables in the `backend/models/` package (columns in `docs/context/data-model.md`): `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`, `animals`, `animal_identifiers`, `animal_location_history`, `animal_photos`, `animal_notes`, `animal_dam_changes`, `category_transition_rules`, `category_transitions`, `event_animal_links`, `health_intervals`, `farm_health_events`, `vaccine_types`, `bull_assignments`, `reproductive_cycles`, `reproductive_cycle_changes`, `reproductive_events`, `bcs_records`, `reconciliation_sessions`, `reconciliation_entries`, `customers`, `sale_details`, `death_causes`, `mortality_thresholds`, `herd_opening`, `mortality_targets`, `people`, `death_reviews`, `death_review_deaths`, `death_review_treatments`, `death_review_actions`, `death_review_files`, `death_review_changes` (plus the legacy `registry_sync_outbox` in the database without a model: inert, never drop).
 
 Added in December 2026 (all additive; table in `docs/DATA_MODEL.md`): `animals.dam_id`, `birth_farm_id`, `birth_cycle_id`; `reproductive_cycles.offspring` (JSON), `birth_farm_id`, `birth_event_id`, `source`, `closed_result`; `events.offspring` (JSON); `herd_opening.stale`; new tables `reproductive_cycle_changes`, `animal_dam_changes`, `herd_opening`, `mortality_targets`; tag-search expression indexes.
 
@@ -160,11 +162,11 @@ Safe database workflow (CLAUDE.md): tests force SQLite in memory; anything needi
 
 | Purpose | Command (from) | Status |
 |---|---|---|
-| Import smoke test | `python -c "import server"` (backend; dummy `DATABASE_URL`/`JWT_SECRET` in the shell) | **verified** 2026-12-21 on `697ce8f`: exit 0, 148 `/api` routes; starts nothing, connects to nothing |
-| Syntax lint | `python -m flake8 --select=E9,F63,F7,F82 .` (backend) | **verified** 2026-12-21: 0 findings. Full flake8 ~1,270 style findings, no baseline |
-| Backend tests | `python -m pytest tests -q` (backend; `tests/conftest.py` forces SQLite and a test JWT secret) | **verified** 2026-12-21 on `docs/dec-2026`: 334 passed in ~147 s. Not valid evidence for PG enums/JSONB/locking |
-| Frontend tests | `npm test -- --watchAll=false` (frontend) | 11 suites, 48 tests per CLAUDE.md (2026-12-21); not re-run in this refresh |
-| Frontend build / lint | `npm run build` (frontend; CRACO includes ESLint) | last recorded working 2026-11-08 in CLAUDE.md; not re-run in this refresh |
+| Import smoke test | `python -c "import server"` (backend; dummy `DATABASE_URL`/`JWT_SECRET` in the shell) | **verified** 2026-12-23 on `feat/death-review`: exit 0, 167 `/api` routes; starts nothing, connects to nothing |
+| Syntax lint | `python -m flake8 --select=E9,F63,F7,F82 .` (backend) | **verified** 2026-12-23: 0 findings. Full flake8 ~1,270 style findings, no baseline |
+| Backend tests | `python -m pytest tests -q` (backend; `tests/conftest.py` forces SQLite and a test JWT secret) | **verified** 2026-12-23 on `feat/death-review`: 420 passed in ~250 s. Not valid evidence for PG enums/JSONB/locking |
+| Frontend tests | `npm test -- --watchAll=false` (frontend) | **verified** 2026-12-23 on `feat/death-review`: 15 suites, 68 tests |
+| Frontend build / lint | `npm run build` (frontend; CRACO includes ESLint) | **verified** 2026-12-23: compiles; 4 older `react-hooks/exhaustive-deps` warnings (DailyLogs, Dashboard, LocationDetail, OpeningBalances) |
 | Test database | `docker compose -f docker-compose.test.yml up -d --wait`, later `... down -v` | not verified. Loopback 5433 |
 | Backend run | `python -m uvicorn server:app --reload --port 8000` (backend) | denied for Claude; the user runs it, against `dev-ai` or the test DB only (runs DDL + seeding) |
 | Migrations | `psql -f backend/migrations/<file>.sql` by the owner (tag-search indexes outside a transaction) | not run from these sessions on any shared DB; applied state Unverified |
@@ -198,7 +200,8 @@ Everything below exists in the repo. Slash commands live in `.claude/skills/<nam
 ## 10. Current work
 Recent commits (newest first): `697ce8f` docs for the December branches (`docs/dec-2026`); `cd3cda6` faster mortality per-event loop; `1305757` read-only mortality report, stale 1 Jan rows, close-year job; `7b8d98b` calendar-year mortality analytics; `871e68b` wider Claude Code allow list; `e00e170` Family tab with audited Set dam; `025247a` strict abortion close + abortion backfill; `4e36ce7` one result per cycle, close old cycles; `6a64e8f` calving report from cycles only; `4857977` birth tags; `b8d31f4` unified tag search; `ef50445`, `39f57f1` recorded report deployments; `86c8dc4`, `b46f433` reproductive report fixes.
 
-In progress / next owner actions (no code in flight; working tree clean):
+In progress / next owner actions:
+- `feat/death-review` (uncommitted when this note was written): apply `add_death_logging.sql` and `add_death_reviews.sql` on `dev-ai` first; browser-check Death records, Death reviews, the review form, Settings → People and the dashboard strip; configure `GCS_BUCKET_NAME` for review evidence files.
 - Apply the December migrations on `dev-ai`, then production: `add_tag_search_indexes.sql` (outside a transaction), `add_birth_tags.sql` (required before births work; not in startup), `add_cycle_source.sql`, `add_cycle_outcome.sql`, `add_animal_dam_changes.sql`, `add_mortality_year.sql`, `add_herd_opening_stale.sql`.
 - Dry-run then run `scripts.backfill_calvings` and `scripts.backfill_abortions` on `dev-ai`.
 - Configure `TEMP_TAG_MAX_DAYS`, the close-year env vars and the Cloud Scheduler job; browser-check the new screens (To tag, Close old cycles, Family tab, Calving report).
@@ -209,7 +212,7 @@ Known issues: `docs/KNOWN_ISSUES.md`, rewritten 2026-12-21 to list open items on
 ## 11. Roadmap
 Full table: `docs/ROADMAP.md` (sizes are estimates, Unverified). Dairy is out of scope (owner decision). Open, in priority order:
 1. R2 Fail-closed secret/bootstrap handling; owner rotates credentials — medium.
-2. R4 PostgreSQL-backed tests (SQLite suite of 334 already exists) — medium.
+2. R4 PostgreSQL-backed tests (SQLite suite of 420 already exists) — medium.
 3. R6 Atomic stock updates + positive-count validation — medium.
 4. R8 Align deployment config; owner removes obsolete Registry env vars — small.
 5. R15 Year close / lock (1 Jan opening balances, lock the past year, rebuild the 1 Jan head) — medium, needs a plan.
@@ -220,8 +223,8 @@ Full table: `docs/ROADMAP.md` (sizes are estimates, Unverified). Dairy is out of
 10. R20 Cycle change-history screen (API exists) — small.
 11. AR-0..3 Paginated animal register (phases defined by the owner, not in the repo) — medium.
 12. R21 AI Reports — designed, paused by the owner; design not in the repo.
-13. R13 species-aware gestation default; R10 CI; R11 chemical rotation; R14 module break-up.
-Done in December 2026: tag search, birth tags, calving report, cycle results, family tab, mortality year (see `CHANGELOG.md`).
+13. R13 species-aware gestation default; R10 CI; R11 chemical rotation; R14 module break-up; R23 per-animal treatment records and death-edit audit; R24 overdue review reminders.
+Done in December 2026: tag search, birth tags, calving report, cycle results, family tab, mortality year, live dam productivity, death logging and records, death reviews (R22) (see `CHANGELOG.md`).
 
 ## 12. Constraints
 Never, or only with explicit owner approval:
@@ -260,3 +263,4 @@ Example prompt:
 10. Whether older local branches and `origin/fx-changes` hold unmerged work or can be deleted.
 11. Gestation days for sheep: 147 (status board) vs 150 (cycle results, reports) — owner to decide (K23).
 12. Whether credentials once committed to git history have been rotated (assumed not).
+13. Death reviews on PostgreSQL: `add_death_reviews.sql` (JSONB `signs`, partial unique indexes) and review file upload/sign/delete against Cloud Storage were never run; SQLite tests only.

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { getDashboard, getLocations, getLastEvents, getLastVaccinations, getRegisterReconciliation } from '../lib/api';
+import { getDashboard, getDeathReviewSummary, getLocations, getLastEvents, getLastVaccinations, getRegisterReconciliation } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -12,6 +12,24 @@ import { format } from 'date-fns';
 import DateRangePicker, { lastDaysRange } from '../components/DateRangePicker';
 import { useAuth } from '../context/AuthContext';
 import { coverageTone, summariseReconciliation, TONE_BAR, TONE_TEXT } from '../lib/registerCoverage';
+
+// Death reviews (decision 0020): counts for everyone, an overdue banner for admins (they do the reviews).
+export function DeathReviewStrip({ summary, isAdmin }) {
+  if (!summary) return null;
+  return <div className="space-y-3" data-testid="death-review-strip">
+    {isAdmin && summary.overdue > 0 && <Link to="/death-reviews?status=overdue" role="alert"
+      className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 hover:bg-red-100">
+      <WarningCircle className="h-5 w-5 shrink-0" />
+      {summary.overdue} death review{summary.overdue === 1 ? ' is' : 's are'} overdue (more than 3 days after the death was logged). Review now.
+    </Link>}
+    <div className="flex flex-wrap gap-3 text-sm">
+      <Link to="/death-reviews?status=pending" className="rounded-lg border px-4 py-2 hover:bg-muted">
+        <span className="text-muted-foreground">Reviews due</span> <strong className="ml-1">{summary.due}</strong></Link>
+      <Link to="/death-reviews?status=overdue" className={`rounded-lg border px-4 py-2 hover:bg-muted ${summary.overdue ? 'border-red-300 text-red-700' : ''}`}>
+        <span className={summary.overdue ? '' : 'text-muted-foreground'}>Overdue</span> <strong className="ml-1">{summary.overdue}</strong></Link>
+    </div>
+  </div>;
+}
 
 function SpeciesCard({ species, total, color }) {
   const config = SPECIES_CONFIG[species];
@@ -235,7 +253,8 @@ function Dashboard() {
   const [healthSummaries, setHealthSummaries] = useState([]);
   const [vaccinationSummaries, setVaccinationSummaries] = useState([]);
   const [registerRows, setRegisterRows] = useState(null);
-  const { isDataEntry } = useAuth();
+  const { isDataEntry, isAdmin } = useAuth();
+  const [reviewSummary, setReviewSummary] = useState(null);
 
   useEffect(function() {
     loadLocations();
@@ -258,6 +277,11 @@ function Dashboard() {
       setVaccinationSummaries(vacRes.data);
     } catch {
       // Health data is non-critical
+    }
+    try {
+      setReviewSummary((await getDeathReviewSummary()).data);
+    } catch {
+      // Review counts are non-critical: the strip stays hidden
     }
     try {
       const regRes = await getRegisterReconciliation();
@@ -382,6 +406,8 @@ function Dashboard() {
           )}
         </div>
       </div>
+
+      <DeathReviewStrip summary={reviewSummary} isAdmin={isAdmin} />
 
       {data?.selected_location_name && (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">

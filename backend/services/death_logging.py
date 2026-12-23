@@ -110,5 +110,7 @@ async def save_animal_death(db, animal, data, user):
     await db.flush()
     await apply_event_to_stock(db, log.location_id, payload)
     await _sync_animals_from_event(db, event, log, user, transactional=True)
+    from services.death_reviews import sync_pending_reviews
+    await sync_pending_reviews(db, event, user.id)
     log.has_events = True
     return event

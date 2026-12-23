@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { exportDeaths, getCategories, getDeaths, getLocations } from '../lib/api';
+import { createDeathReview, exportDeaths, getCategories, getDeaths, getLocations } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { deathsSearch, recordUrl, searchToFilters } from '../lib/deathLinks';
 import { DEATH_TYPES } from '../components/DeathFields';
 import { Button } from '../components/ui/button';
@@ -33,6 +34,12 @@ function cell(row, key) {
   if (key === 'cause_logged') return <>{row.cause_logged || '—'}{row.cause_confirmed ? ` → ${row.cause_confirmed}` : ''}</>;
   if (key === 'death_type') return label(row.death_type) || '—';
   if (key === 'treated') return row.treated ? `yes${row.treated_by ? ` (${row.treated_by})` : ''}` : 'no';
+  if (key === 'review_status') {
+    if (!row.review_id) return 'none';
+    const text = row.review_overdue ? 'overdue' : row.review_state;
+    return <Link to={`/death-reviews/${row.review_id}`} onClick={(e) => e.stopPropagation()}
+      className={`underline ${row.review_overdue ? 'font-medium text-red-700' : ''}`}>{text}</Link>;
+  }
   const value = row[key];
   return value == null || value === '' ? '—' : String(value);
 }
@@ -48,6 +55,29 @@ export default function DeathList() {
   const [categories, setCategories] = useState([]);
   const [draft, setDraft] = useState(filters);
   const [exporting, setExporting] = useState('');
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+  const [selected, setSelected] = useState({});
+  const [grouping, setGrouping] = useState(false);
+  const picked = Object.values(selected);
+  // A row can join a new review when it has none or only a pending one (the backend merges it).
+  const selectable = (row) => !row.review_id || row.review_state === 'pending';
+  const toggle = (row) => setSelected((old) => {
+    const next = { ...old };
+    if (next[row.key]) delete next[row.key]; else next[row.key] = row;
+    return next;
+  });
+
+  async function startGroupReview() {
+    setGrouping(true);
+    try {
+      const { data: review } = await createDeathReview({ deaths: picked.map((r) => ({ event_id: r.id, animal_id: r.animal_id })) });
+      toast.success(`Review #${review.id} covers ${picked.length} deaths`);
+      navigate(`/death-reviews/${review.id}`);
+    } catch (err) {
+      toast.error(typeof err.response?.data?.detail === 'string' ? err.response.data.detail : 'Could not start the review');
+    } finally { setGrouping(false); }
+  }
 
   useEffect(() => { getLocations().then(({ data: rows }) => setFarms(rows)).catch(() => {}); }, []);
   useEffect(() => {
@@ -109,21 +139,27 @@ export default function DeathList() {
       <label className="text-sm">Review status<select value={draft.review_status} onChange={(e) => set({ review_status: e.target.value })} className="mt-1 block w-full rounded-md border bg-background p-2">
         <option value="">Any</option><option value="unreviewed">Not reviewed</option><option value="reviewed">Reviewed</option></select></label>
       <label className="text-sm">Preventable<select value={draft.preventable} onChange={(e) => set({ preventable: e.target.value })} className="mt-1 block w-full rounded-md border bg-background p-2">
-        <option value="">Any</option><option value="yes">Yes</option><option value="no">No</option><option value="unknown">Unknown</option></select></label>
+        <option value="">Any</option><option value="yes">Yes</option><option value="likely">Likely</option><option value="no">No</option><option value="unknown">Unknown</option></select></label>
       <div className="flex items-end gap-2 xl:col-span-2"><Button type="submit">Apply filters</Button>
         <Button type="button" variant="outline" onClick={() => navigate('/deaths')}>Clear</Button>
         {filters.cause_id && <span className="text-xs text-muted-foreground">Filtered by one structured cause from the dashboard.</span>}</div>
     </form></CardContent></Card>
     {error ? <p role="alert" className="rounded-lg bg-red-50 p-4 text-red-800">{error}</p> : !data ? <p role="status" className="rounded-lg border p-8">Loading deaths…</p> : <>
-      <p className="text-sm text-muted-foreground">{data.total} rows · {data.total_head} head</p>
+      <div className="flex flex-wrap items-center gap-3"><p className="text-sm text-muted-foreground">{data.total} rows · {data.total_head} head</p>
+        {isAdmin && <><Button size="sm" disabled={!picked.length || grouping} onClick={startGroupReview}>
+          {grouping ? 'Starting…' : `Start group review${picked.length ? ` (${picked.length})` : ''}`}</Button>
+          {picked.length > 0 && <button type="button" className="text-sm underline" onClick={() => setSelected({})}>Clear selection</button>}
+          <span className="text-xs text-muted-foreground">Tick deaths with no review yet (or a pending one) to review them together.</span></>}</div>
       <div className="overflow-x-auto rounded-lg border"><table className="w-full text-left text-sm">
-        <thead><tr>{COLUMNS.map(([key, heading]) => <th key={key} className="border-b p-2 font-medium">
+        <thead><tr>{isAdmin && <th className="border-b p-2"><span className="sr-only">Select</span></th>}{COLUMNS.map(([key, heading]) => <th key={key} className="border-b p-2 font-medium">
           <button type="button" className="whitespace-nowrap" onClick={() => sortBy(key)}>{heading}{filters.sort === key ? (filters.order === 'asc' ? ' ▲' : ' ▼') : ''}</button></th>)}</tr></thead>
         <tbody>{data.rows.map((row) => <tr key={row.key} className="cursor-pointer border-b last:border-0 hover:bg-muted/50" onClick={() => navigate(recordUrl(row))}>
+          {isAdmin && <td className="p-2" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${row.tag}`}
+            disabled={!selectable(row)} checked={!!selected[row.key]} onChange={() => toggle(row)} /></td>}
           {COLUMNS.map(([key]) => <td key={key} className="whitespace-nowrap p-2">{key === 'tag'
             ? <Link to={recordUrl(row)} onClick={(e) => e.stopPropagation()} className="underline">{cell(row, key)}{row.head > 1 ? ` ×${row.head}` : ''}</Link>
             : cell(row, key)}</td>)}
-        </tr>)}{!data.rows.length && <tr><td colSpan={COLUMNS.length} className="p-6 text-center text-muted-foreground">No deaths match these filters.</td></tr>}</tbody>
+        </tr>)}{!data.rows.length && <tr><td colSpan={COLUMNS.length + (isAdmin ? 1 : 0)} className="p-6 text-center text-muted-foreground">No deaths match these filters.</td></tr>}</tbody>
       </table></div>
       <div className="flex items-center gap-3 text-sm"><Button variant="outline" disabled={page <= 1} onClick={() => go({ ...filters, page: page - 1 })}>Previous</Button>
         <span>Page {page} of {pages}</span>

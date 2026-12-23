@@ -29,6 +29,8 @@ import Reconciliation from "./pages/Reconciliation";
 import MortalityDashboard from "./pages/MortalityDashboard";
 import DeathList from "./pages/DeathList";
 import DeathRecord from "./pages/DeathRecord";
+import DeathReviews from "./pages/DeathReviews";
+import DeathReview from "./pages/DeathReview";
 
 import ReproductiveStatusBoard from "./pages/ReproductiveStatusBoard";
 
@@ -234,6 +236,8 @@ function AppRoutes() {
       <Route path="/reports/mortality" element={<ProtectedRoute><MortalityDashboard /></ProtectedRoute>} />
       <Route path="/deaths" element={<ProtectedRoute><DeathList /></ProtectedRoute>} />
       <Route path="/deaths/:id" element={<ProtectedRoute><DeathRecord /></ProtectedRoute>} />
+      <Route path="/death-reviews" element={<ProtectedRoute><DeathReviews /></ProtectedRoute>} />
+      <Route path="/death-reviews/:id" element={<ProtectedRoute><DeathReview /></ProtectedRoute>} />
 
       <Route path="/reproduction/status" element={<ProtectedRoute><ReproductiveStatusBoard /></ProtectedRoute>} />
       <Route path="/reproduction/close-cycles" element={<ProtectedRoute allowedRoles={["admin"]}><CloseCycles /></ProtectedRoute>} />

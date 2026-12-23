@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { getDeath } from '../lib/api';
+import { toast } from 'sonner';
+import { createDeathReview, getDeath } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 
@@ -18,6 +20,18 @@ export default function DeathRecord() {
   const animalId = params.get('animal_id');
   const [record, setRecord] = useState(null);
   const [error, setError] = useState('');
+  const { user } = useAuth();
+  const [opening, setOpening] = useState(false);
+
+  async function openReview() {
+    setOpening(true);
+    try {
+      const { data } = await createDeathReview({ deaths: [{ event_id: record.death.id, animal_id: record.death.animal_id }] });
+      navigate(`/death-reviews/${data.id}`);
+    } catch (err) {
+      toast.error(typeof err.response?.data?.detail === 'string' ? err.response.data.detail : 'Could not open a review');
+    } finally { setOpening(false); }
+  }
 
   useEffect(() => {
     let active = true;
@@ -64,8 +78,12 @@ export default function DeathRecord() {
       </CardContent></Card>
       <Card><CardHeader><CardTitle>Review</CardTitle></CardHeader><CardContent>
         {record.review ? <>
+          <Row name="Review" value={<Link className="underline" to={`/death-reviews/${record.review.id}`}>
+            #{record.review.id} · {record.review.overdue ? 'overdue' : record.review.state}</Link>} />
           <Row name="Confirmed cause" value={record.review.confirmed_cause} /><Row name="Preventable" value={record.review.preventable} />
-        </> : <p className="text-sm text-muted-foreground">Not reviewed yet.</p>}
+          <Row name="Reviewed by" value={record.review.reviewed_by} />
+        </> : <div className="space-y-2"><p className="text-sm text-muted-foreground">No review for this death (deaths logged before reviews started have none).</p>
+          {user?.role === 'admin' && <Button size="sm" disabled={opening} onClick={openReview}>{opening ? 'Opening…' : 'Open a review'}</Button>}</div>}
         <h3 className="mt-4 font-medium">Change history</h3>
         <ul className="text-sm">{record.history.map((h, i) => <li key={i}>{h.action} {h.at ? new Date(h.at).toLocaleString() : ''}{h.by ? ` by ${h.by}` : ''}</li>)}</ul>
       </CardContent></Card>

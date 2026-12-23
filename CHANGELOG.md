@@ -1,5 +1,12 @@
 # Changelog
 
+## feat/death-review (2026-12-23)
+- Death reviews (decision 0020, R22): every new death gets one PENDING review per animal, due `logged_at + 3 days`, created in the death's transaction on all six write paths. Stillbirths/abortions: no auto review, admin opens one from the dam's cycle.
+- Undo removes pending reviews; a draft/submitted review blocks it (409) until deleted with a reason. Admin review form (Cause, Illness, Treatment prefilled from the farm health log, Circumstances, Prevention + actions, Evidence); save draft; submit needs confirmed cause, cause group, preventable and locks; later edits need a reason and are logged with before/after.
+- Group review from Death records multi-select. Reviews page (pending/draft/overdue/submitted), Dashboard "Reviews due" / red "Overdue" counts and admin banner, Settings → People.
+- Reports use the submitted confirmed cause per head (`services/death_reviews.cause_heads`): mortality `by_cause`, year cause matrix/insights and the death list `cause_id` filter; drill-down totals still match. Death list/record/export review columns are now real.
+- Seven new tables (`migrations/add_death_reviews.sql`, also `create_all`); GCS helpers moved to `services/gcs_storage.py`. Tests: `tests/test_death_reviews.py` (16), frontend `lib/deathReviews.test.js`, `pages/DeathReviewStrip.test.jsx`.
+
 ## feat/death-logging (2026-12-23)
 - One death validator for every write path (`services/death_logging.py`): tag via `tag_match`, alive, same farm/species/category, `death_type` with per-type fields, no future dates; plain 422s. Count-only untagged deaths are rejected for all species (decision 0019).
 - Additive `events` columns `death_type`, `last_seen_healthy`, `sick_since`, `predator`, `slaughter_reason`, `logged_at` (`migrations/add_death_logging.sql`; backfill from `created_at`). "How did it die?" radio in the daily-log form and a Record death dialog on the animal page. Legacy deaths are labelled `untagged`.

@@ -71,4 +71,13 @@ from models.mortality import (  # noqa: F401
     HerdOpening,
     MortalityTarget,
 )
+from models.death_reviews import (  # noqa: F401
+    Person,
+    DeathReview,
+    DeathReviewDeath,
+    DeathReviewTreatment,
+    DeathReviewAction,
+    DeathReviewFile,
+    DeathReviewChange,
+)
 from database import Base  # noqa: F401

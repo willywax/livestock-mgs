@@ -36,6 +36,8 @@ backend/
 | `routers/imports.py` | 259 | 4 | CSV templates and imports (locations, opening balances) |
 | `routers/locations.py` | 74 | 4 | Locations |
 | `routers/deaths.py` | 70 | 3 | `/deaths`, `/deaths/export`, `/deaths/{event_id}` (read-only, any role; decision 0019) |
+| `routers/death_reviews.py` | ~190 | 12 | `/death-reviews/summary` (before `/{review_id}`), list, create (manual/group/cycle), detail, treatment-prefill, save, submit, delete, actions, files (read any role, write admin; decision 0020) |
+| `routers/people.py` | ~70 | 3 | `/people` list (any role), create/update (admin; deactivate, no delete) |
 | `routers/mortality.py` | 359 | 14 | Death causes, mortality thresholds, `/reports/mortality` (+ calendar-year analytics), mortality targets, `/herd-opening`, admin rebuild, `/internal/herd-opening/close-year` (OIDC) |
 | `routers/opening_balances.py` | 128 | 3 | Opening balances |
 | `routers/pd_import.py` | 99 | 1 | `/admin/import/pd-tests` |
@@ -66,7 +68,9 @@ backend/
 | `services/dam_resolution.py` | 109 | `_females_by_tag`, `_pick_dam` (moved from reports_router), `resolve_mother_tags`, `resolve_birth_event_dams` |
 | `services/mortality.py` | 14 | `_validate_death_cause` |
 | `services/death_logging.py` | ~120 | `validate_death` (one rule set for every death write path), `death_values`, `death_response` (`animal_label`), `save_animal_death` (animal page/register; decision 0019) |
-| `services/death_records.py` | ~330 | `DeathFilters`, `load_rows` (one row per animal + untagged remainder), `death_record`, `export_csv`, `export_xlsx` (stdlib) |
+| `services/death_records.py` | ~350 | `DeathFilters`, `load_rows` (one row per animal + untagged remainder), `death_record`, `attach_reviews` (review fields; confirmed cause becomes `cause_id`), `export_csv`, `export_xlsx` (stdlib) |
+| `services/death_reviews.py` | ~560 | Death reviews (decision 0020; never commits): `sync_pending_reviews` (call after a death's links are synced), `guard_death_removal` / `release_event_reviews` (undo paths; 409 on draft/submitted), `create_review`, `update_review`, `submit_review`, `delete_review`, actions, `treatment_prefill`, `list_reviews`, `review_summary`, `reviews_by_death`, `cause_overrides` / `cause_heads` (reports' cause per head) |
+| `services/gcs_storage.py` | ~60 | Google Cloud Storage helpers (sync, run in a thread; lazy import) shared by `routers/animal_photos.py` (which re-imports the names; tests patch them there) and `routers/death_reviews.py`; `_sniff_document_ext` adds PDF |
 | `services/herd_opening.py` | 349 | `stock_deltas` (fast copy of `event_stock_adjustments`, kept equal by a test), `snapshots_at` (one-pass snapshots), `reconstruct_openings`, `load_herd_openings` (read-only), `rebuild_herd_opening`, `close_year`, `eat_today`, `transition_moves`, `_mark_stale` before_flush listener (decisions 0016-0017) |
 | `services/mortality_analytics.py` | 478 | `positive_deltas` (positive part of `event_stock_adjustments`, kept equal by a test), `year_analytics` (by_category, series, cause matrix, cumulative, tiles), `load_year`, at-risk helpers, `calf_loss`, `poisson_p`, `build_insights` (decision 0016) |
 | `services/common.py` | 41 | `_ANY_ROLE`, gestation/breeding constants, `_require_animal`, `_require_location`, `_CYCLE_LOAD` |

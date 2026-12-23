@@ -14,6 +14,8 @@ Short map. Full detail (inventory, request flow, UI routes, risks): [context/arc
 2. Daily log create: validate stock, insert events, adjust `stock_levels`, ONE commit.
 3. Event edit: reverse old stock effect then apply new. Delete: reverse stock, remove event.
 4. Farm health: intervals + events produce next-due dates; vaccine types may override.
+5. Death write (any of the six paths, decision 0019-0020): validate death, insert event, adjust stock, sync animal links, create/remove PENDING death reviews (`services/death_reviews.sync_pending_reviews`), ONE commit. Undo paths check `guard_death_removal` first (409 while a draft/submitted review covers the death).
+6. Files (animal photos, death review evidence): bytes go to Google Cloud Storage via `services/gcs_storage.py` (`GCS_BUCKET_NAME`); the database keeps the object path; reads return 1-hour signed URLs.
 
 ## Integrations
 None. The Herd Tag Registry integration was removed 2026-11-08 ([decision 0007](decisions/0007-remove-registry-integration.md), [context/integration.md](context/integration.md)).

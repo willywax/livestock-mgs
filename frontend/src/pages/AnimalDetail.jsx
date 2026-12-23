@@ -13,6 +13,7 @@ import {
   ArrowLeft, ArrowRight, ArrowsLeftRight, Baby, Camera, CaretDown, CaretRight, LinkSimple, Pencil, Plus, Star, Stethoscope, Trash, Warning, X,
 } from '@phosphor-icons/react';
 import { useAuth } from '../context/AuthContext';
+import BirthLossReview, { isBirthLoss } from '../components/BirthLossReview';
 import {
   getAnimalDetail, getAnimalPhotos, uploadAnimalPhoto, updateAnimalPhoto, deleteAnimalPhoto,
   getAnimalTimeline, getAnimalReproductiveHistory, getAnimalBCSHistory,
@@ -1006,7 +1007,7 @@ function ReproductiveEvents({ animal, canWrite, onChanged }) {
   </section>;
 }
 
-function ReproductionTab({ animal, history, loading, canWrite, onChanged }) {
+function ReproductionTab({ animal, history, loading, canWrite, isAdmin, onChanged }) {
   const [dialog, setDialog] = useState({ type: null });
   const terms = getTerms(animal.species);
   const close = () => setDialog({ type: null });
@@ -1051,11 +1052,14 @@ function ReproductionTab({ animal, history, loading, canWrite, onChanged }) {
         <p className="text-sm text-muted-foreground">No reproductive history recorded</p>
       ) : (
         history.cycles.map((c) => (
-          <CycleCard
-            key={c.id} cycle={c} terms={terms} species={animal.species}
-            isLatest={latest && c.id === latest.id} canWrite={canWrite}
-            onAction={(type, cycleId) => setDialog({ type, cycleId })}
-          />
+          <React.Fragment key={c.id}>
+            <CycleCard
+              cycle={c} terms={terms} species={animal.species}
+              isLatest={latest && c.id === latest.id} canWrite={canWrite}
+              onAction={(type, cycleId) => setDialog({ type, cycleId })}
+            />
+            {isBirthLoss(c) && <BirthLossReview cycleId={c.id} isAdmin={isAdmin} />}
+          </React.Fragment>
         ))
       )}
       {canWrite && (
@@ -1402,7 +1406,7 @@ function AnimalDetail() {
               <TabsContent value="reproduction" className="pt-4">
                 <ReproductionTab
                   animal={animal} history={history} loading={loading.history}
-                  canWrite={isDataEntry} onChanged={afterCycleChange}
+                  canWrite={isDataEntry} isAdmin={isAdmin} onChanged={afterCycleChange}
                 />
                 <ReproductiveEvents key={id} animal={animal} canWrite={isDataEntry} onChanged={loadReproductiveSummary} />
               </TabsContent>

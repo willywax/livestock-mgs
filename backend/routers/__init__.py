@@ -11,6 +11,7 @@ from routers import (
     opening_balances, pd_import, reconciliation, reference_data, reports, reproduction_analytics,
     reproductive_cycles, reproductive_events, sales, status_board, stock_levels, system,
     transitions, vaccine_types, births, cycle_outcomes, animal_family, deaths,
+    death_reviews, people,
 )
 
 ROUTERS = [
@@ -45,5 +46,7 @@ ROUTERS = [
     sales.router,
     mortality.router,
     deaths.router,  # /deaths/export before /deaths/{event_id} (same module, declared first)
+    death_reviews.router,  # /death-reviews/summary before /death-reviews/{review_id} (same module)
+    people.router,
     status_board.router,
 ]

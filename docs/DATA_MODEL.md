@@ -1,10 +1,10 @@
 # Data model
 
 > 2026-12-22 (decision 0018): `animals.lifetime_calvings` and `last_calving_date` are derived compatibility caches refreshed only through `refresh_dam_summary`. There is no dam interval column: `reproductive_cycles.calving_interval_days` and `days_to_service` are repaired by the same helper. Reads of productivity derive intervals from CALVED dates; no schema migration. Identifier CSV dates are preserved as CALVED cycles with `source=IMPORT_LAST_CALVING` and unknown calf outcome. See [definitions and repair](FAMILY_PRODUCTIVITY.md).
-Every column, constraint and an ER diagram: [context/data-model.md](context/data-model.md). Source: `backend/models/` package (enums.py, core.py, animals.py, health.py, reproduction.py, reconciliation.py, sales.py, mortality.py).
+Every column, constraint and an ER diagram: [context/data-model.md](context/data-model.md). Source: `backend/models/` package (enums.py, core.py, animals.py, health.py, reproduction.py, reconciliation.py, sales.py, mortality.py, death_reviews.py).
 
-## Entities (33 tables in the models package, 2026-12-21)
-Core: `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`. Register: `animals`, `animal_identifiers`, `animal_location_history`, `animal_photos`, `animal_notes`, `animal_dam_changes`, `category_transition_rules`, `category_transitions`, `event_animal_links`. Health: `health_intervals`, `farm_health_events`, `vaccine_types`. Reproduction: `bull_assignments`, `reproductive_cycles`, `reproductive_cycle_changes`, `reproductive_events`, `bcs_records`. Reconciliation: `reconciliation_sessions`, `reconciliation_entries`. Sales: `customers`, `sale_details`. Mortality: `death_causes`, `mortality_thresholds`, `herd_opening`, `mortality_targets`. `animals.is_temp_tag` (boolean, added 2026-11-08) marks a generated temporary tag.
+## Entities (40 tables in the models package, 2026-12-23)
+Core: `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`. Register: `animals`, `animal_identifiers`, `animal_location_history`, `animal_photos`, `animal_notes`, `animal_dam_changes`, `category_transition_rules`, `category_transitions`, `event_animal_links`. Health: `health_intervals`, `farm_health_events`, `vaccine_types`. Reproduction: `bull_assignments`, `reproductive_cycles`, `reproductive_cycle_changes`, `reproductive_events`, `bcs_records`. Reconciliation: `reconciliation_sessions`, `reconciliation_entries`. Sales: `customers`, `sale_details`. Mortality: `death_causes`, `mortality_thresholds`, `herd_opening`, `mortality_targets`. Death reviews (decision 0020): `people`, `death_reviews`, `death_review_deaths`, `death_review_treatments`, `death_review_actions`, `death_review_files`, `death_review_changes`. `animals.is_temp_tag` (boolean, added 2026-11-08) marks a generated temporary tag.
 
 ### Added on the December 2026 branches (all additive)
 | Branch | Table / column | Type | How it reaches an existing DB |
@@ -19,11 +19,14 @@ Core: `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `dis
 | `feat/family-tab` | new table `animal_dam_changes` (Set dam audit) | table | `create_all` and `add_animal_dam_changes.sql` |
 | `feat/mortality` | new tables `herd_opening` (head on 1 Jan) and `mortality_targets` | table | `create_all` and `add_mortality_year.sql` |
 | `feat/mortality` | `herd_opening.stale` | nullable BOOLEAN DEFAULT FALSE | startup DDL and `add_herd_opening_stale.sql` |
+| `feat/death-review` | new tables `people`, `death_reviews`, `death_review_deaths`, `death_review_treatments`, `death_review_actions`, `death_review_files`, `death_review_changes` (decision 0020) | tables | `create_all` and `add_death_reviews.sql` |
 Every column is listed in [context/data-model.md](context/data-model.md). No column was dropped, renamed, retyped or tightened.
 
 Legacy: table `registry_sync_outbox` still exists in existing databases but has no model; never drop it in routine work.
 
 > 2026-12-23 (decision 0019): six nullable death columns on `events` (`death_type`, `last_seen_healthy`, `sick_since`, `predator`, `slaughter_reason`, `logged_at`); see context/data-model.md. New deaths always link their animals (`event_animal_links` role `subject`), so `count` equals the linked animals; legacy rows may not.
+
+> 2026-12-23 (decision 0020): seven new tables for death reviews and people, nothing existing changed. Each new death's linked animal gets one `death_reviews` row (via `death_review_deaths`, at most one review per death by partial unique indexes); status and choice columns are plain strings, not PostgreSQL enums. `death_review_changes.review_id` has no FK, so the audit outlives a deleted review. Reports read the cause through `services/death_reviews.cause_heads` (a submitted confirmed cause replaces the logged cause for the head it covers).
 
 ## Invariants
 - Stock is per Location + Species + Category. `stock_levels` = opening balance + applied events; the recompute endpoint is the repair path.

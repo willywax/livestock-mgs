@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.common import _ANY_ROLE
+from services.death_reviews import cause_heads
 from services.herd_opening import close_year, eat_today, rebuild_herd_opening
 from services.mortality_analytics import year_analytics
 from services.stock_snapshot import build_stock_snapshot
@@ -196,14 +197,17 @@ async def mortality_report(
     for index in range(start_month, end_month + 1):
         key = f"{index // 12 + 1:04d}-{index % 12 + 1:02d}"
         months[key] = {"month": key, "deaths": 0, "by_species": {sp.value: 0 for sp in SpeciesType}}
+    # A submitted death review's confirmed cause replaces the logged cause for the head it covers.
+    heads = await cause_heads(db, [(event.id, event.count, cause_id, cause) for event, _d, _l, cause, cause_id in events])
     for event, day, loc, cause, cause_id in events:
         key = (loc, event.species)
         deaths[key] = deaths.get(key, 0) + event.count
         stocks.setdefault(key, [0, 0])
         total += event.count
-        if cause is not None:
-            causes[cause] = causes.get(cause, 0) + event.count
-            cause_ids[cause] = cause_id
+        for part_id, part_name, head in heads[event.id]:
+            if part_name is not None:
+                causes[part_name] = causes.get(part_name, 0) + head
+                cause_ids[part_name] = part_id
         month = day.strftime("%Y-%m")
         if month in months:
             months[month]["deaths"] += event.count

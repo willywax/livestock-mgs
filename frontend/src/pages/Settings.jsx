@@ -26,6 +26,7 @@ import { getTransitionRules, updateTransitionRule } from '../lib/api';
 import { Switch } from '../components/ui/switch';
 import { Lock } from '@phosphor-icons/react';
 import { listDeathCauses, createDeathCause, updateDeathCause, deleteDeathCause, getMortalityThresholds, updateMortalityThresholds } from '../lib/api';
+import PeopleSettings from '../components/PeopleSettings';
 
 function IdentifierImportCard() {
   const [file, setFile] = useState(null);
@@ -594,6 +595,7 @@ function Settings() {
         </DialogContent>
       </Dialog>
       {isAdmin && <DeathCauseSettings />}
+      {isAdmin && <PeopleSettings />}
       {isAdmin && <MortalityThresholdSettings />}
       <TransitionRulesSettings isAdmin={isAdmin} />
     </div>

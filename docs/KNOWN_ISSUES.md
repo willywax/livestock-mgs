@@ -93,13 +93,20 @@ Best-effort sync of non-birth daily-log events to the register, verified on SQLi
 - `MortalityDashboard.jsx` does not show the new fields yet (R16). Verified on SQLite and a throwaway PostgreSQL 16 container; not over HTTP on PostgreSQL or in a browser.
 
 ## Death logging and records (`feat/death-logging`, decision 0019)
-- No death review exists: `cause_confirmed`, `preventable`, reviewer fields are always null and `review_status` is always `unreviewed`, so `review_status=reviewed` and `preventable=yes|no` always return nothing.
 - "Health events for that animal" are its `animal_notes`; no per-animal treatment record exists. Event edits are not audited, so the record's change history shows only "logged".
 - `cause` text matches the structured cause name, or the free text when no structured cause is set; an event with free text equal to a cause name but no `cause_id` matches `cause` but not the dashboard bar (which drills by `cause_id`).
 - The dashboard's year analytics (category rows, cause matrix, insights, tiles) are not rendered yet (R16), so they have no links. The API filters that reproduce them exist (`year`, `category`, `species`), except the cause matrix `Unknown` cell (no "no cause" filter).
 - `animals.dam_id` gives the dam tag, falling back to `mother_tag` text. Legacy untagged rows have no sex or age, so they drop out of `sex`/`age_group` filters.
 - `add_death_logging.sql` runs on every startup (bootstrap). Its two UPDATEs only touch rows with a NULL `logged_at` or a legacy death with a drifted timestamp. Not run on PostgreSQL yet (dev-ai first). `scripts.diagnose_deaths` has not been run on any database.
 - Filtering past SQL is in Python over the date/farm/species/category/type-filtered rows; fine at farm scale, not for very large histories. Browser checks of the new pages and dashboard links were not done.
+
+## Death reviews (`feat/death-review`, decision 0020)
+- A register status edit from `dead` back to `active` (`PUT /api/animals/{id}`) changes only the animal; the DEATH event, and so its review, stays. This was already true for the event before reviews.
+- A birth-loss review points at its cycle without a foreign key. If that abortion is reverted (cycle reopened or removed), the review stays and shows "record removed" or the cycle's new state; nothing blocks the revert.
+- Overdue is computed on read with server UTC time; no reminder or notification is sent. A review opened by hand is due 3 days after opening, not after the death.
+- Deaths logged before this release have no review; dashboard counts start from release.
+- The year analytics' "previous year" data use confirmed causes too, so last year's cause figures change when an old review is submitted (no stale flag; causes are not in `herd_opening`).
+- `add_death_reviews.sql`, the JSONB `signs` column and the partial unique indexes were checked on SQLite only (create_all); not yet on PostgreSQL (dev-ai first). File upload/sign/delete against Cloud Storage was not run (only the 503 path without `GCS_BUCKET_NAME` is reachable offline). Browser checks of the new pages were not done.
 
 ## Reports page
 - Checked by build only. Daily Summary filters location client-side; Upcoming Treatments filters species client-side; Treatment History requests at most 500 events. Herd Analytics dropped the old per-species death/abortion/sales cards.

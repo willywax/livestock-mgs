@@ -79,9 +79,21 @@ The board covers active registered females, with overlapping categories rather t
 ## Death logging and records (decision 0019)
 - Every death names its animal: the tag (or EID/alias) must resolve to one ACTIVE animal at the log's farm and species, with the event's category. Count-only deaths are rejected for every species. Old ones stay and show as "untagged".
 - "How did it die?" is required: SUDDEN needs last seen healthy, ILLNESS needs sick since, SLAUGHTER needs a reason, PREDATOR may name the predator, ACCIDENT and BIRTH_RELATED need nothing more. These dates and the death date cannot be in the future. The death date is the daily-log date. `logged_at` is when it was entered, and logging delay = EAT date of `logged_at` minus death date.
-- The existing structured/free-text cause is the "logged cause". A "confirmed cause" will come from a review that does not exist yet.
+- The existing structured/free-text cause is the "logged cause". The "confirmed cause" comes from a submitted death review (below).
 - Age groups at death: 0-7 days, 8-30 days, 31 days to 3 months, 3-7 months, 7-24 months, 2 years and over (calendar months from birth date; unknown birth date = no group).
 - Drill-down contract: the death list's `total_head` for the same filters equals the dashboard number.
+
+## Death reviews (decision 0020)
+- Every new death gets one review per dead animal, status PENDING, due 3 days after it was logged (`logged_at + 3 days`). Deaths logged before reviews existed get none; an admin can open one from the death record.
+- Stillbirths and abortions get no automatic review; an admin can open one from the dam's breeding cycle ("Review this loss").
+- Overdue = not submitted and the due time has passed. Dashboard shows "Reviews due" (not submitted, not yet due) and red "Overdue"; admins also see a banner.
+- Only admins fill in reviews. Saving makes it DRAFT. Submit needs a confirmed cause (from the cause list), a cause group and preventable (yes / likely / no), then locks it. A locked review can still be corrected, but every change needs a reason and is logged with before/after values.
+- Group review: tick several deaths in Death records (no review yet, or only a pending one) and start one review for all of them.
+- Undoing a death removes its pending review, but a draft or submitted review blocks the undo until the review is deleted (with a reason).
+- Days sick = death date minus first sick date. Days to treatment = first treatment date minus first sick date. Treatments are prefilled from the farm health log (group treatments covering the animal) and can be edited.
+- Reports use the confirmed cause once a review is submitted, otherwise the logged cause. A death event that killed several animals can split across causes, one head per reviewed animal.
+- Actions (what to change, owner, due date) stay open until marked done or dropped, also after the review is submitted.
+- People (Settings → People) are the staff, vets and others named on reviews. Deactivate, never delete.
 
 ## Mortality (decisions 0016-0017)
 - Year = calendar year (see above).

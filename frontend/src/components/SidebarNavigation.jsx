@@ -12,7 +12,7 @@ export const navigation = [
   { label: 'Daily Logs', icon: CalendarBlank, children: [item('Log List', '/daily-logs'), item('Add Log', '/daily-logs/new', writers)] },
   { label: 'Breeding', icon: Horse, children: [item('Status Board', '/reproduction/status'), item('Cycles & Records', '/reproduction'), item('Close old cycles', '/reproduction/close-cycles', ['admin']), item('Repeat Breeders', '/repeat-breeders', all, ['/animals/repeat-breeders'])] },
   { label: 'Stock', icon: Scales, children: [item('Overview', '/stock'), item('Opening Balances', '/opening-balances', ['admin'])] },
-  { label: 'Reports', icon: ChartBar, children: [item('Sales', '/reports/sales'), item('Mortality', '/mortality', all, ['/reports/mortality']), item('Death records', '/deaths'), item('Daily / Range Reports', '/reports')] },
+  { label: 'Reports', icon: ChartBar, children: [item('Sales', '/reports/sales'), item('Mortality', '/mortality', all, ['/reports/mortality']), item('Death records', '/deaths'), item('Death reviews', '/death-reviews'), item('Daily / Range Reports', '/reports')] },
   { label: 'Admin', icon: Gear, children: [item('Settings', '/settings', ['admin']), item('Users', '/users', ['admin'], ['/admin/users']), item('Customers', '/customers')] },
   { ...item('Locations', '/locations'), icon: MapPin },
   { ...item('Farm Health', '/farm-health'), icon: FirstAidKit },

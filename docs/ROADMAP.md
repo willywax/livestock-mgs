@@ -19,7 +19,8 @@ Sizes: S = under a day, M = a few days, L = a week or more (estimates, Unverifie
 | R13 | Backend species-aware gestation default (sheep 147 or 150, goat 150) instead of the 283-day constant, and one shared table of gestation days | S | K23 | Additive backend change; agree the sheep value first |
 | R10 | CI workflow running backend SQLite and frontend jest suites (needs approval) | M | K15 | Frontend jest suites exist (11) |
 | R11 | Chemical rotation policy/inventory and notifications | L | PRD backlog | |
-| R22 | Death review: confirmed cause, preventable, reviewer, review status (list/export columns already exist as placeholders), plus per-animal treatment records and an audit of death edits | M | decision 0019 | Needs an additive table; scope via `/plan-feature`. R16 should link its new numbers through `lib/deathLinks.js` |
+| R23 | Per-animal treatment records and an audit of death-event edits (left out of the death review; reviews prefill from group health events) | M | decisions 0019-0020 | Additive tables; scope via `/plan-feature` |
+| R24 | Overdue death review reminders (email/SMS or a daily digest) | S | decision 0020 | Needs a delivery channel; owner decision |
 | R14 | Optional follow-up to decision 0012: break up the largest modules (`routers/daily_logs.py`, `routers/reports.py` analytics, `services/animal_sync.py`, `services/cycle_outcome.py`); tidy cross-module underscore imports | M | maintainability | Behaviour-neutral |
 
 Death logging follow-up: run `python -m scripts.diagnose_deaths` on dev-ai (count of deaths with no linked animal), apply `add_death_logging.sql` there (bootstrap also runs it), browser-check the death form, Death records and dashboard links.
@@ -31,6 +32,7 @@ Owner actions still open from the December branches: apply `add_tag_search_index
 ## Done
 | When | Branch | Item |
 |---|---|---|
+| 2026-12-23 | `feat/death-review` | Death reviews (R22): auto PENDING review per dead animal due logged + 3 days, admin review form with submit/lock/reason audit, group and birth-loss reviews, actions, evidence files, People settings, dashboard due/overdue, reports use confirmed causes (decision 0020) |
 | 2026-12-23 | `feat/death-logging` | One death validator, structured death type fields, `logged_at`; death list/record/export and dashboard drill-down (decision 0019) |
 | 2026-12-22 | `fix/family-productivity` | Shared live productivity; transactional summary caches; year/lifetime Family comparison; idempotent repair script (decision 0018) |
 | 2026-12-20 | `fix/tag-search` | One server-side tiered tag search (exact, suffix, prefix; EID forms) for the register, pickers, dam resolution and lookup-by-id |

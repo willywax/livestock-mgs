@@ -17,6 +17,7 @@ from services.animal_sync import _event_snapshot, _replay_daily_reproduction, _r
 from services.births import save_daily_birth, invalid
 from services.mortality import _validate_death_cause
 from services.death_logging import validate_death, death_values, death_response, DEATH_FIELDS
+from services.death_reviews import guard_death_removal, release_event_reviews, sync_pending_reviews
 from services.stock import apply_event_to_stock, check_stock_availability, reverse_event_stock
 
 logger = logging.getLogger(__name__)
@@ -330,6 +331,8 @@ async def create_daily_log(
     for event in created_events:
         sync_warnings_by_event[event.id] = ([] if event.event_type == EventType.BIRTH else
             await _sync_animals_from_event(db, event, daily_log, current_user, transactional=True))
+        if event.event_type == EventType.DEATH:
+            await sync_pending_reviews(db, event, current_user.id)
     await db.commit()
 
     # A register rollback expires every loaded object, so reload what the response reads
@@ -460,6 +463,8 @@ async def add_event_to_daily_log(
     sync_warnings = []
     if event.event_type in _PRODUCTIVITY_EVENTS and event.event_type != EventType.BIRTH:
         sync_warnings = await _sync_animals_from_event(db, event, log, current_user, transactional=True)
+    if event.event_type == EventType.DEATH:
+        await sync_pending_reviews(db, event, current_user.id)
     await db.commit()
 
     if event.event_type not in _PRODUCTIVITY_EVENTS:
@@ -656,11 +661,16 @@ async def update_event(
         return EventResponse.model_validate(event)
 
     death_payload = None
+    death_animals = []
     if effective_type == EventType.DEATH:
         death_payload = EventCreate.model_validate({**{f: getattr(event, f, None) for f in EventCreate.model_fields},
                                                    **data.model_dump(exclude_unset=True)})
-        await validate_death(db, death_payload, location_id, event.daily_log.log_date,
-                             existing_id=event.id if event.event_type == EventType.DEATH else None)
+        death_animals = await validate_death(db, death_payload, location_id, event.daily_log.log_date,
+                                             existing_id=event.id if event.event_type == EventType.DEATH else None)
+    if event.event_type == EventType.DEATH:
+        # A draft or submitted death review blocks taking the death (or one of its animals) away.
+        await guard_death_removal(db, event.id, {a.id for a in death_animals}
+                                  if effective_type == EventType.DEATH else None)
 
     effective_result = data.pd_result if 'pd_result' in data.model_fields_set else event.pd_result
     if effective_type == EventType.PD_TEST and effective_result is None:
@@ -821,6 +831,8 @@ async def update_event(
 
     if transactional:
         sync_warnings += await _sync_animals_from_event(db, event, daily_log, current_user, transactional=True)
+    if EventType.DEATH in (old_type, event.event_type):
+        await sync_pending_reviews(db, event, current_user.id)
     await db.commit()
 
     if not transactional:
@@ -884,7 +896,10 @@ async def delete_event(
         invalid('A birth with registered offspring cannot be deleted. Correct the animal records instead.')
     location_id = event.daily_log.location_id
     daily_log = event.daily_log
-    
+    if event.event_type == EventType.DEATH:
+        # Blocks on a draft/submitted review; removes pending ones (same transaction as the delete).
+        await release_event_reviews(db, event.id)
+
     # Productivity reversals stay inside this delete transaction.
     sync_warnings = await _reverse_animal_sync(
         db, _event_snapshot(event, location_id, daily_log.log_date), deleting=True,

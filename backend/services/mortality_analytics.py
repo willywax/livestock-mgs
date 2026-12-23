@@ -178,14 +178,14 @@ async def load_year(db: AsyncSession, year: int, as_of: date, location_id: Optio
         query = query.where(or_(DailyLog.location_id == location_id, Event.from_location_id == location_id,
                                 Event.to_location_id == location_id))
     cat_inflow, farm_inflow, internal = data.cat_inflow, data.farm_inflow, data.internal_transfers
-    deaths = data.deaths
+    deaths, death_rows = data.deaths, []
     death_type, transfer_type = EventType.DEATH, EventType.TRANSFER
-    for row in (await (await db.connection()).execute(query)).all():
+    conn = await db.connection()
+    for row in (await conn.execute(query)).all():
         kind, log_loc = row.event_type, row.log_location_id
         if kind == death_type:
             if in_scope(log_loc, row.species):
-                deaths.append((row.log_date, log_loc, row.species, row.category_id, row.count or 0,
-                               row.cause_name or UNKNOWN_CAUSE))
+                death_rows.append(row)
             continue
         for loc, sp, cat, delta in positive_deltas(row, log_loc):
             if not in_scope(loc, sp):
@@ -200,6 +200,14 @@ async def load_year(db: AsyncSession, year: int, as_of: date, location_id: Optio
                 farm_inflow[farm_key] = farm_inflow.get(farm_key, 0) + delta
                 if row.from_location_id is not None and in_scope(row.from_location_id, sp):
                     internal[(sp, cat)] = internal.get((sp, cat), 0) + delta
+
+    # A submitted death review's confirmed cause replaces the logged cause for the head it covers.
+    from services.death_reviews import cause_heads
+    heads = await cause_heads(conn, [(row.id, row.count or 0, None, row.cause_name) for row in death_rows])
+    for row in death_rows:
+        for _cause_id, name, head in heads[row.id]:
+            deaths.append((row.log_date, row.log_location_id, row.species, row.category_id, head,
+                           name or UNKNOWN_CAUSE))
 
     def add(bucket, key, n):
         bucket[key] = bucket.get(key, 0) + n
