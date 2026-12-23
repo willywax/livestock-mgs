@@ -3,11 +3,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import List, Literal, Optional
 from datetime import date, datetime
 
+from schemas.death_logging import DeathFields
+
 from models import AbortionStage, EventType, SpeciesType
 
 
 # Event schemas
-class EventCreate(BaseModel):
+class EventCreate(DeathFields):
     event_type: EventType
     species: SpeciesType
     category_id: Optional[int] = None
@@ -53,7 +55,7 @@ class EventCreate(BaseModel):
         return self
 
 
-class EventUpdate(BaseModel):
+class EventUpdate(DeathFields):
     event_type: Optional[EventType] = None
     species: Optional[SpeciesType] = None
     category_id: Optional[int] = None
@@ -83,7 +85,9 @@ class EventUpdate(BaseModel):
     gift_party_phone: Optional[str] = None
     gift_reason: Optional[str] = None
 
-class EventResponse(BaseModel):
+class EventResponse(DeathFields):
+    logged_at: Optional[datetime] = None
+    animal_label: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
     id: int
     event_type: EventType

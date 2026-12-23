@@ -709,7 +709,7 @@ function Animals() {
                         <TableCell>{animal.category_name_sw || '—'}</TableCell>
                         <TableCell>{animal.location_name || '—'}</TableCell>
                         <TableCell className="capitalize">{animal.sex}</TableCell>
-                        <TableCell><StatusBadge status={animal.status} /></TableCell>
+                        <TableCell><StatusBadge status={animal.status} />{animal.status === 'dead' && <p className="text-xs">Logged cause: {animal.death_cause || 'Not recorded'}</p>}</TableCell>
                         <TableCell>{animal.acquisition_date ? formatDate(animal.acquisition_date) : '—'}</TableCell>
                       </TableRow>
                     );
@@ -755,6 +755,7 @@ function Animals() {
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Status</span>
                   <StatusBadge status={selectedAnimal.status} />
+                  {selectedAnimal.status === 'dead' && <p>Logged cause: {selectedAnimal.death_cause || 'Not recorded'}</p>}
                 </div>
 
                 <div className="border-t border-border" />

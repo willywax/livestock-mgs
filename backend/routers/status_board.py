@@ -57,8 +57,12 @@ async def reproductive_status_board(
         "unknown_status": "Unknown status", "needs_attention": "Needs attention",
     }
     buckets = {key: {"label": label, "count": 0, "animals": []} for key, label in labels.items()}
+    from services.dam_productivity import dam_productivity, productivity_inputs
+    inputs = await productivity_inputs(db, [a.id for a in animals], today)
     breeding_total = known_total = 0
     for animal in animals:
+        productivity = await dam_productivity(db, animal.id, today=today, _inputs=inputs)
+        last_calving = productivity.last_calving_date
         born = animal.birth_date
         age = ((today.year - born.year) * 12 + today.month - born.month - (today.day < born.day)) if born else None
         species_key = "goats" if animal.species == SpeciesType.GOAT else animal.species.value
@@ -81,13 +85,13 @@ async def reproductive_status_board(
             farm=animal.location.name if animal.location else "Unknown", age_months=age,
             reproductive_status=reproductive_status, last_event_date=recent.event_date if recent else None,
             last_event_type=recent.event_type if recent else None, last_pd_date=animal.last_pd_date,
-            last_calving_date=animal.last_calving_date, months_pregnant=animal.months_pregnant,
+            last_calving_date=last_calving, months_pregnant=animal.months_pregnant,
             services_without_conception=services, expected_calving_date=expected,
         )
         membership = {
             "open": reproductive_status == "open", "pregnant": pregnant,
             "close_to_calving": due, "due_this_month": due,
-            "recently_calved": animal.last_calving_date is not None and today - timedelta(days=30) <= animal.last_calving_date <= today,
+            "recently_calved": last_calving is not None and today - timedelta(days=30) <= last_calving <= today,
             "recently_aborted": animal.id in aborted,
             "repeat_breeders": services >= REPEAT_BREEDER_THRESHOLD,
             "unknown_status": reproductive_status == "unknown" and not breeding_age,

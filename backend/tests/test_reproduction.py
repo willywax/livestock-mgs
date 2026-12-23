@@ -164,13 +164,15 @@ async def test_lifetime_calvings_tracks_cycle_saves(client, db_session):
     assert await count() == 2  # deleting a registered birth is rejected
 
 
-async def test_lifetime_calvings_failure_never_raises(client, db_session, monkeypatch):
+async def test_summary_failure_is_not_swallowed(client, db_session, monkeypatch):
     cow = await make_animal(db_session, "LC2")
 
     async def boom(*a, **k):
         raise RuntimeError("db down")
     monkeypatch.setattr(db_session, "execute", boom, raising=False)
-    await reproductive_cycles._sync_lifetime_calvings(cow, db_session)  # must swallow and log
+    from services.dam_productivity import refresh_dam_summary
+    with pytest.raises(RuntimeError, match="db down"):
+        await refresh_dam_summary(db_session, cow)
 
 
 async def test_cycle_update_recomputes_expected_date(client, db_session):
@@ -368,8 +370,8 @@ async def test_reproduction_analytics_metrics(client, db_session):
     assert m["by_location"][0]["live_calvings"] == 1
 
 
-async def test_reproduction_analytics_uses_daily_log_births_and_animal_status(client, db_session):
-    """Ranch data lives in daily-log events and animal fields, not reproductive_cycles."""
+async def test_reproduction_analytics_requires_cycles_for_calvings(client, db_session):
+    """Unlinked count-only births require backfill; PD and current status keep their own sources."""
     koo = await category_id(db_session, CATTLE)
     a, b, c = [await make_animal(db_session, tag, cat=koo) for tag in ("PA", "OB", "OC")]
     (await db_session.get(Animal, a)).reproductive_status = "pregnant"
@@ -379,7 +381,7 @@ async def test_reproduction_analytics_uses_daily_log_births_and_animal_status(cl
     out_of_range = await make_daily_log(db_session, FARM_ID, date(2024, 12, 31))
     calf = await category_id(db_session, CATTLE, "Ndama Jike")  # births add calves, not Koo
     for log_id, count in ((log, 2), (out_of_range, 5)):
-        # Legacy count-only rows remain reportable, but cannot be entered through the API.
+        # Legacy count-only rows are not dam productivity without a cycle.
         db_session.add(Event(daily_log_id=log_id, event_type=EventType.BIRTH, species=CATTLE, category_id=calf, count=count))
         await db_session.commit()
     r = await post_event(client, log, event_type="pd_test", species="cattle", category_id=koo, count=3, pd_result="pregnant")
@@ -388,14 +390,14 @@ async def test_reproduction_analytics_uses_daily_log_births_and_animal_status(cl
     assert r.status_code == 200, r.text
 
     m = (await client.get("/api/analytics/reproduction?year=2025", headers=auth("viewer"))).json()
-    assert m["live_calvings"] == 2 and m["calving_rate"] == 0.04     # 2 births / 50 Koo; 2024 birth excluded
+    assert m["live_calvings"] == 0 and m["calving_rate"] == 0.0  # cycle-only productivity
     assert m["conception_rate"] == 0.75                              # 3 pregnant of 4 PD results
     assert (m["pregnant_cows"], m["open_cows"]) == (1, 2)            # from animals.reproductive_status
-    assert m["by_location"][0]["live_calvings"] == 2
+    assert m["by_location"][0]["live_calvings"] == 0
     sheep = (await client.get("/api/analytics/reproduction?year=2025&species=sheep", headers=auth("viewer"))).json()
     assert (sheep["live_calvings"], sheep["open_cows"], sheep["pregnant_cows"]) == (0, 0, 0)
     cattle = (await client.get("/api/analytics/reproduction?year=2025&species=cattle", headers=auth("viewer"))).json()
-    assert cattle["live_calvings"] == 2 and cattle["open_cows"] == 2
+    assert cattle["live_calvings"] == 0 and cattle["open_cows"] == 2
     assert (await client.get("/api/analytics/reproduction?species=dragon", headers=auth("viewer"))).status_code == 422
 
 

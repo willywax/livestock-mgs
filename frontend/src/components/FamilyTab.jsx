@@ -123,27 +123,44 @@ function Parents({ family, isAdmin, onSetDam }) {
   );
 }
 
-function Productivity({ p }) {
-  const stats = [
-    ['Calvings', p.calvings],
-    ['Live calves', p.live_calves],
-    ['Weaned', p.weaning_base ? `${p.weaned} / ${p.weaning_base} (${p.weaned_pct}%)` : '—',
-      'Alive at 7 months, or sold at 7 months or older. Calves under 7 months are not counted.'],
-    ['Avg interval', p.avg_interval_days != null ? `${Math.round(p.avg_interval_days)} d` : '—'],
-    ['Last calving', fmtDate(p.last_calving_date)],
-    ['Offspring sold', p.offspring_sold ? `${p.offspring_sold} · ${tzs(p.offspring_sales_tzs)}` : '0',
-      p.offspring_sold_unpriced ? `${p.offspring_sold_unpriced} sold without a recorded price` : undefined],
+function Productivity({ p, thisYear, asOf, year }) {
+  const rows = [
+    ['Calvings', (v) => v.calvings],
+    ['Live calves', (v) => v.live_calves],
+    ['Stillbirths', (v) => v.stillbirths ?? 0],
+    ['Abortions', (v) => v.abortions ?? 0],
+    ['Weaned', (v) => v.live_calves ? `${v.weaned} / ${v.live_calves} (${v.weaned_pct}%)` : '—'],
+    ['Died before weaning', (v) => v.offspring_died_before_weaning ?? 0],
+    ['Avg interval', (v) => v.avg_interval_days != null ? `${Math.round(v.avg_interval_days)} d` : '—'],
+    ['Last calving', (v) => fmtDate(v.last_calving_date)],
+    ['Offspring sold', (v) => `${v.offspring_sold} · ${tzs(v.offspring_sales_tzs)}`],
   ];
   return (
     <Section title="Productivity">
-      <div className="grid grid-cols-2 lg:grid-cols-3 gap-3" data-testid="family-productivity">
-        {stats.map(([label, value, hint]) => (
-          <div key={label} className="rounded-md border p-2" title={hint}>
-            <p className="text-xs text-muted-foreground">{label}</p>
-            <p className="font-heading font-bold">{value}</p>
-          </div>
-        ))}
-      </div>
+      <Table data-testid="family-productivity">
+        <TableHeader><TableRow>
+          <TableHead>Measure</TableHead>
+          <TableHead>This year{year ? ` (${year})` : ''}</TableHead>
+          <TableHead>Lifetime</TableHead>
+        </TableRow></TableHeader>
+        <TableBody>{rows.map(([label, value]) => (
+          <TableRow key={label}>
+            <TableCell>{label}</TableCell>
+            <TableCell>{thisYear ? value(thisYear) : '—'}</TableCell>
+            <TableCell>{value(p)}</TableCell>
+          </TableRow>
+        ))}</TableBody>
+      </Table>
+      <p className="mt-2 text-xs text-muted-foreground">
+        This year: 1 Jan{asOf ? `–${fmtDate(asOf)}` : '–today'}. Live calves are births in the period;
+        weaned means alive at 7 months or sold after reaching 7 months, as a percentage of all live calves.
+        Sales and deaths use the date they happened. Intervals can start in a previous year.
+      </p>
+      {(p.offspring_sold_unpriced > 0 || thisYear?.offspring_sold_unpriced > 0) && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Sold without a recorded price: this year {thisYear?.offspring_sold_unpriced ?? 0}; lifetime {p.offspring_sold_unpriced}.
+        </p>
+      )}
     </Section>
   );
 }
@@ -243,7 +260,7 @@ export default function FamilyTab({ animalId, isAdmin, onDamChanged }) {
   return (
     <div className="space-y-4" data-testid="family-tab">
       <Parents family={family} isAdmin={isAdmin} onSetDam={() => setDialog(true)} />
-      {female && family.productivity && <Productivity p={family.productivity} />}
+      {female && family.productivity && <Productivity p={family.productivity} thisYear={family.productivity_this_year} asOf={family.productivity_as_of} year={family.productivity_year} />}
       {female && <Offspring groups={family.offspring || []} tempMaxDays={family.temp_tag_max_days} />}
       {(family.dam || family.siblings.length > 0) && <Siblings siblings={family.siblings} />}
       <SetDamDialog

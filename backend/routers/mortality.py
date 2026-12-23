@@ -177,7 +177,7 @@ async def mortality_report(
             if species is not None and species != sp:
                 continue
             stocks.setdefault((loc, sp), [0, 0])[boundary] += value["count"]
-    query = (select(Event, DailyLog.log_date, DailyLog.location_id, DeathCause.name)
+    query = (select(Event, DailyLog.log_date, DailyLog.location_id, DeathCause.name, DeathCause.id)
              .join(DailyLog, Event.daily_log_id == DailyLog.id)
              .outerjoin(DeathCause, Event.cause_of_death_id == DeathCause.id)
              .where(Event.event_type == EventType.DEATH,
@@ -187,7 +187,7 @@ async def mortality_report(
     if species is not None:
         query = query.where(Event.species == species)
     events = (await db.execute(query)).all()
-    deaths, causes = {}, {}
+    deaths, causes, cause_ids = {}, {}, {}
     total = 0
     # Twelve calendar months ending in date_to's month, clipped to the range.
     end_month = (date_to.year - 1) * 12 + date_to.month - 1
@@ -196,13 +196,14 @@ async def mortality_report(
     for index in range(start_month, end_month + 1):
         key = f"{index // 12 + 1:04d}-{index % 12 + 1:02d}"
         months[key] = {"month": key, "deaths": 0, "by_species": {sp.value: 0 for sp in SpeciesType}}
-    for event, day, loc, cause in events:
+    for event, day, loc, cause, cause_id in events:
         key = (loc, event.species)
         deaths[key] = deaths.get(key, 0) + event.count
         stocks.setdefault(key, [0, 0])
         total += event.count
         if cause is not None:
             causes[cause] = causes.get(cause, 0) + event.count
+            cause_ids[cause] = cause_id
         month = day.strftime("%Y-%m")
         if month in months:
             months[month]["deaths"] += event.count
@@ -235,7 +236,7 @@ async def mortality_report(
         summary={"total_deaths": total, "period": {"from": date_from, "to": date_to}},
         by_species=[metrics(sp, values[2], values[:2]) for sp, values in sorted(aggregate.items(), key=lambda pair: pair[0].value)],
         by_farm=farms,
-        by_cause=[dict(cause_name=name, count=count, pct_of_total=round(count / total * 100, 2) if total else 0)
+        by_cause=[dict(cause_name=name, cause_id=cause_ids.get(name), count=count, pct_of_total=round(count / total * 100, 2) if total else 0)
                   for name, count in sorted(causes.items(), key=lambda pair: (pair[0].lower() == "unknown", -pair[1], pair[0]))],
         by_month=list(months.values()), flagged=[row for row in farms if row["is_alert"]],
         **analytics,

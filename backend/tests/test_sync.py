@@ -30,7 +30,9 @@ async def create(client, log, kind, **fields):
     if kind == 'birth':
         fields.setdefault('offspring', [dict(outcome='LIVE', tag=fields.get('offspring_tags', ''),
             temp=not bool(fields.get('offspring_tags')), sex='female')])
-    response = await post_event(client, log, event_type=kind, species='cattle', count=0, **fields)
+    if kind == 'death':
+        fields['death_type'] = 'ACCIDENT'
+    response = await post_event(client, log, event_type=kind, species='cattle', count=1 if kind == 'death' else 0, **fields)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -70,9 +72,13 @@ async def test_pd_fields_round_trip_without_stock(client, db_session, result, mo
 
 async def test_abortion_mother_only_and_restore_on_delete(client, db_session):
     animal, log, _ = await setup(db_session, last_calving_date=date(2024, 1, 1))
+    from models import ReproductiveCycle, ReproductiveCycleStatus
+    db_session.add(ReproductiveCycle(animal_id=animal.id, cycle_number=1,
+                                     actual_calving_date=date(2024, 1, 1), status=ReproductiveCycleStatus.CALVED))
+    await db_session.commit()
     ev = await create(client, log, 'abortion', mother_tag='MOTHER')
     await db_session.refresh(animal)
-    assert animal.reproductive_status == 'open' and animal.months_pregnant is None and animal.last_calving_date is None
+    assert animal.reproductive_status == 'open' and animal.months_pregnant is None and animal.last_calving_date == date(2024, 1, 1)
     deleted = await client.delete(f"/api/events/{ev['id']}", headers=auth('admin'))
     assert deleted.status_code == 200, deleted.text
     await db_session.refresh(animal)
@@ -155,15 +161,17 @@ async def test_death_sale_transfer_and_retag_preserve_links(client, db_session):
     await db_session.refresh(animal); assert animal.status == AnimalStatus.SOLD
 
 
-async def test_sync_never_raises_and_repro_failure_does_not_break_save(client, db_session, monkeypatch):
+async def test_legacy_sync_warns_but_productivity_sync_failure_is_atomic(client, db_session, monkeypatch):
     assert await animal_sync._sync_animals_from_event(db_session, object(), object(), object())
     animal, log, cat = await setup(db_session)
     async def broken(*args, **kwargs):
         raise RuntimeError('Injected failure')
     monkeypatch.setattr(animal_sync, '_sync_daily_links', broken)
-    ev = await create(client, log, 'death', category_id=cat, animal_tags='MOTHER')
-    assert ev['sync_warnings']
-    await db_session.refresh(animal); assert animal.status == AnimalStatus.DEAD
+    with pytest.raises(RuntimeError, match='Injected failure'):
+        await create(client, log, 'death', category_id=cat, animal_tags='MOTHER')
+    await db_session.rollback()
+    await db_session.refresh(animal)
+    assert animal.status == AnimalStatus.ACTIVE
 
 
 async def test_calving_transition_once_and_isolated_failure(client, db_session, monkeypatch):

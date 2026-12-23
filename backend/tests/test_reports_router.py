@@ -70,6 +70,8 @@ async def test_calving_report(client, db_session):
         AnimalIdentifier(animal_id=calf, id_type=AnimalIdentifierType.UHF_TAG, id_value="UHF-C"),
     ])
     await db_session.commit()
+    (await db_session.get(Animal, calf)).dam_id = dam1
+    await db_session.commit()
     day = lambda d: dict(actual_calving_date=date(2024, 1, d), status=CS.CALVED)  # noqa: E731
     await cycle(db_session, dam1, 1, calving_outcome=CalvingOutcome.LIVE_CALF, calf_animal_id=calf,
                 calf_sex=AnimalSex.MALE, calving_interval_days=380, **day(10))
@@ -83,17 +85,18 @@ async def test_calving_report(client, db_session):
     year = "date_from=2024-01-01&date_to=2024-12-31"
     body = (await get(client, f"/api/reports/calving?{year}")).json()
     assert body["summary"] == {"calvings": 5, "cows_calved": 3, "born": 5, "live": 3, "stillbirths": 2,
-                               "twins": 0, "avg_interval_days": 133.3}  # (380 + 10 + 10) / 3
+                               "twins": 0, "avg_interval_days": 10.0}  # two real intervals; stale stored 380 is ignored
     assert [r["calved_date"] for r in body["rows"]] == [f"2024-01-{d}" for d in ("20", "15", "12", "10", "05")]
     first_live = next(r for r in body["rows"] if r["calved_date"] == "2024-01-10")
     assert first_live["dam_id"] == dam1 and first_live["dam_tag"] == "D1"
     assert first_live["dam_tags"] == [{"id_type": "EID", "id_value": "EID-1"}]
-    assert first_live["calving_outcome"] == "LIVE_CALF" and first_live["calving_interval_days"] == 380
+    assert first_live["calving_outcome"] == "LIVE_CALF" and first_live["calving_interval_days"] is None
     assert first_live["calves"] == [{"animal_id": calf, "tag": "CALF1", "tags": [{"id_type": "UHF_TAG", "id_value": "UHF-C"}],
                                      "sex": "male", "outcome": "LIVE", "status": "dead"}]
     assert first_live["farm_name"] == "Test Farm" and first_live["species"] == "cattle"
     still = next(r for r in body["rows"] if r["calved_date"] == "2024-01-20")
-    assert (still["born"], still["live"], still["stillbirths"], still["calves"]) == (1, 0, 1, [])
+    assert (still["born"], still["live"], still["stillbirths"]) == (1, 0, 1)
+    assert still["calves"][0]["outcome"] == "STILLBIRTH"
 
     only_goat = (await get(client, f"/api/reports/calving?farm={other_loc}&{year}")).json()
     assert only_goat["summary"]["calvings"] == 1 and only_goat["rows"][0]["dam_tag"] == "G1"
@@ -174,7 +177,7 @@ async def test_reproductive_status_report(client, db_session):
     assert [r["tag_number"] for r in body["rows"]] == ["A", "B", "C", "D"]
     a = body["rows"][0]
     assert a["cycle_status"] == "PREGNANT" and a["expected_calving_date"] == "2027-01-01"
-    assert a["calving_interval_days"] == 400 and a["tags"] == [{"id_type": "BRANDING_MARK", "id_value": "BR"}]
+    assert a["calving_interval_days"] is None and a["tags"] == [{"id_type": "BRANDING_MARK", "id_value": "BR"}]
     assert body["rows"][3]["cycle_status"] is None
 
     filtered = (await get(client, "/api/reports/reproductive-status?status=pregnant, SERVED")).json()

@@ -3,6 +3,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import List, Optional
 from datetime import date, datetime
 
+from schemas.death_logging import AnimalDeathCreate
+
 from models import AnimalAcquisitionType, AnimalIdentifierType, AnimalSex, AnimalStatus, SpeciesType
 
 
@@ -22,7 +24,7 @@ class AnimalCreate(BaseModel):
     acquisition_date: date
     notes: Optional[str] = None
 
-class AnimalUpdate(BaseModel):
+class AnimalUpdate(AnimalDeathCreate):
     tag_number: Optional[str] = None
     name: Optional[str] = None
     category_id: Optional[int] = None
@@ -45,6 +47,7 @@ class MatchedTag(BaseModel):
 
 
 class AnimalResponse(BaseModel):
+    death_cause: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
     id: int
     tag_number: str

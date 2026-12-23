@@ -33,6 +33,9 @@ async def animal(db, tag, sex=AnimalSex.FEMALE, species=CATTLE, category="Koo", 
 
 
 async def calving(db, dam, number, day, rows, outcome=CalvingOutcome.LIVE_CALF, interval=None):
+    for row in rows:
+        if row.get("animal_id"):
+            (await db.get(Animal, row["animal_id"])).dam_id = dam.id
     c = ReproductiveCycle(animal_id=dam.id, cycle_number=number, actual_calving_date=day, status=CS.CALVED,
                           calving_outcome=outcome, offspring=rows, calving_interval_days=interval)
     db.add(c)
@@ -87,7 +90,7 @@ async def test_offspring_rows_stillbirth_twins_abortion_newest_first(client, db_
     assert still["calves"] == [dict(still["calves"][0], outcome="STILLBIRTH", animal_id=None, sex="male")]
     p = body["productivity"]
     assert (p["calvings"], p["live_calves"], p["last_calving_date"], p["avg_interval_days"]) == (
-        2, 2, "2026-03-01", 760.0)
+        2, 2, "2026-03-01", 759.0)
     assert body["sire"] == "Not recorded"
 
 
@@ -109,8 +112,8 @@ async def test_weaned_pct_and_sale_totals(client, db_session):
 
     body = await get_family(client, dam)
     p = body["productivity"]
-    # base excludes BABY (< 7 months); weaned: ALIVE, SOLDO (sold at 13 months).
-    assert (p["weaning_base"], p["weaned"], p["weaned_pct"]) == (4, 2, 50.0)
+    # All five live calves form the denominator; ALIVE and SOLDO reached seven months.
+    assert (p["weaning_base"], p["weaned"], p["weaned_pct"]) == (5, 2, 40.0)
     assert (p["offspring_sold"], p["offspring_sales_tzs"], p["offspring_sold_unpriced"]) == (2, 1150000.0, 0)
     rows = {c["tag_number"]: c for g in body["offspring"] for c in g["calves"]}
     assert rows["SOLDO"]["note"] == "Sold 01 Feb 2024 · TZS 850,000"

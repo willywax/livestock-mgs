@@ -16,10 +16,15 @@ from services.cycle_outcome import close_daily_abortion, resolve_abortion_dams, 
 from services.animal_sync import _event_snapshot, _replay_daily_reproduction, _restore_after_rollback, _reverse_animal_sync, _sync_animals_from_event
 from services.births import save_daily_birth, invalid
 from services.mortality import _validate_death_cause
+from services.death_logging import validate_death, death_values, death_response, DEATH_FIELDS
 from services.stock import apply_event_to_stock, check_stock_availability, reverse_event_stock
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# These inputs and their dam caches must commit with stock/event writes.
+_PRODUCTIVITY_EVENTS = {EventType.BIRTH, EventType.ABORTION, EventType.SOLD, EventType.DEATH,
+                        EventType.GIFT_OUT, EventType.MISSING}
 
 
 async def _close_abortion(db, event, log, user_id):
@@ -71,7 +76,8 @@ async def list_daily_logs(
         selectinload(DailyLog.events).load_only(
             Event.id, Event.daily_log_id, Event.event_type, Event.species, Event.category_id, Event.count,
             Event.from_location_id, Event.to_location_id, Event.from_category_id, Event.to_category_id,
-            Event.notes, Event.is_stock_event, Event.created_at),
+            Event.notes, Event.is_stock_event, Event.created_at, Event.animal_tags, Event.logged_at,
+            *(getattr(Event, name) for name in DEATH_FIELDS)),
     ).where(*filters).order_by(DailyLog.log_date.desc(), DailyLog.id.desc())
 
     paged = page is not None or page_size is not None
@@ -97,7 +103,9 @@ async def list_daily_logs(
                 to_category_id=e.to_category_id,
                 notes=e.notes,
                 is_stock_event=e.is_stock_event,
-                created_at=e.created_at
+                created_at=e.created_at,
+                animal_tags=e.animal_tags,
+                **(await death_response(db, e))
             ))
 
         response.append(DailyLogResponse(
@@ -196,6 +204,7 @@ async def get_daily_log(
             animal_tags=e.animal_tags,
             pd_result=e.pd_result,
             months_pregnant=e.months_pregnant,
+            **(await death_response(db, e)),
             cause_of_death_id=e.cause_of_death_id,
             cause_of_death=e.cause_of_death,
             disease_id=e.disease_id,
@@ -254,7 +263,9 @@ async def create_daily_log(
     await db.flush()
 
     # Validate all structured causes before any event writes or stock changes.
+    death_animals = set()
     for event_data in data.events:
+        await validate_death(db, event_data, data.location_id, data.log_date, used=death_animals)
         await _validate_death_cause(db, event_data.event_type, event_data.cause_of_death_id)
     # Process events
     created_events = []
@@ -284,6 +295,8 @@ async def create_daily_log(
             animal_tags=event_data.animal_tags,
             pd_result=event_data.pd_result,
             months_pregnant=event_data.months_pregnant,
+            **death_values(event_data),
+            logged_at=datetime.now(timezone.utc),
             cause_of_death_id=event_data.cause_of_death_id,
             cause_of_death=event_data.cause_of_death,
             disease_id=event_data.disease_id,
@@ -312,13 +325,13 @@ async def create_daily_log(
         if event_data.is_stock_event:
             await apply_event_to_stock(db, data.location_id, event_data)
 
-    await db.commit()
-
-    # Sync animal register per event, in order (best-effort: never rolls back the stock commit)
+    # Preserve event order (e.g. bought then sold) and commit the entire batch once.
     sync_warnings_by_event = {}
     for event in created_events:
-        await db.refresh(event)
-        sync_warnings_by_event[event.id] = [] if event.event_type == EventType.BIRTH else await _sync_animals_from_event(db, event, daily_log, current_user)
+        sync_warnings_by_event[event.id] = ([] if event.event_type == EventType.BIRTH else
+            await _sync_animals_from_event(db, event, daily_log, current_user, transactional=True))
+    await db.commit()
+
     # A register rollback expires every loaded object, so reload what the response reads
     for event in created_events:
         await db.refresh(event)
@@ -341,6 +354,7 @@ async def create_daily_log(
             animal_tags=event.animal_tags,
             pd_result=event.pd_result,
             months_pregnant=event.months_pregnant,
+            **(await death_response(db, event)),
             cause_of_death_id=event.cause_of_death_id,
             cause_of_death=event.cause_of_death,
             disease_id=event.disease_id,
@@ -385,6 +399,7 @@ async def add_event_to_daily_log(
     if not log:
         raise HTTPException(status_code=404, detail="Daily log not found")
 
+    await validate_death(db, event_data, log.location_id, log.log_date)
     await _validate_death_cause(db, event_data.event_type, event_data.cause_of_death_id)
 
     # Validate stock availability for stock-reducing events
@@ -410,6 +425,8 @@ async def add_event_to_daily_log(
         animal_tags=event_data.animal_tags,
         pd_result=event_data.pd_result,
         months_pregnant=event_data.months_pregnant,
+        **death_values(event_data),
+        logged_at=datetime.now(timezone.utc),
         cause_of_death_id=event_data.cause_of_death_id,
         cause_of_death=event_data.cause_of_death,
         disease_id=event_data.disease_id,
@@ -440,10 +457,13 @@ async def add_event_to_daily_log(
     # Mark log as having events
     log.has_events = True
 
+    sync_warnings = []
+    if event.event_type in _PRODUCTIVITY_EVENTS and event.event_type != EventType.BIRTH:
+        sync_warnings = await _sync_animals_from_event(db, event, log, current_user, transactional=True)
     await db.commit()
 
-    # Sync animal register (best-effort: never rolls back the stock commit)
-    sync_warnings = [] if event.event_type == EventType.BIRTH else await _sync_animals_from_event(db, event, log, current_user)
+    if event.event_type not in _PRODUCTIVITY_EVENTS:
+        sync_warnings = await _sync_animals_from_event(db, event, log, current_user)
     await db.refresh(event)
 
     return EventResponse(
@@ -462,6 +482,7 @@ async def add_event_to_daily_log(
         animal_tags=event.animal_tags,
         pd_result=event.pd_result,
         months_pregnant=event.months_pregnant,
+        **(await death_response(db, event)),
         cause_of_death_id=event.cause_of_death_id,
         cause_of_death=event.cause_of_death,
         disease_id=event.disease_id,
@@ -515,6 +536,11 @@ async def update_daily_log(
     # If changing location or date, check for conflicts
     new_location_id = data.location_id if data.location_id is not None else log.location_id
     new_log_date = data.log_date if data.log_date is not None else log.log_date
+    if new_location_id != log.location_id or new_log_date != log.log_date:
+        for event in log.events:
+            if event.event_type == EventType.DEATH:
+                payload = EventCreate.model_validate({f: getattr(event, f, None) for f in EventCreate.model_fields})
+                await validate_death(db, payload, new_location_id, new_log_date, existing_id=event.id)
     if (new_location_id != log.location_id or new_log_date != log.log_date) and any(e.offspring for e in log.events):
         invalid('A log with registered births cannot change farm or date.')
 
@@ -543,27 +569,27 @@ async def update_daily_log(
     if 'notes' in data.model_fields_set:
         log.notes = data.notes
 
+    if data.log_date is not None:
+        # Result dates, exit dates and summary caches change with the daily-log date.
+        from services.dam_productivity import refresh_event_dams
+        for event in log.events:
+            if event.event_type == EventType.ABORTION:
+                await revert_source(db, f"event:{event.id}", user_id=current_user.id)
+                await _close_abortion(db, event, log, current_user.id)
+        links = (await db.execute(select(EventAnimalLink).join(Event, Event.id == EventAnimalLink.event_id)
+            .where(Event.daily_log_id == log_id, EventAnimalLink.is_active.is_(True)))).scalars().all()
+        affected = set()
+        for link in links:
+            if link.reproductive_payload:
+                link.reproductive_payload = {**link.reproductive_payload, 'date': log.log_date.isoformat()}
+                affected.add(link.animal_id)
+        await db.flush()
+        for animal_id in sorted(affected):
+            await _replay_daily_reproduction(db, animal_id)
+        for event in log.events:
+            await refresh_event_dams(db, event.id)
     await db.commit()
     await db.refresh(log)
-
-    if data.log_date is not None:
-        try:
-            async with db.begin_nested():
-                links = (await db.execute(select(EventAnimalLink).join(Event, Event.id == EventAnimalLink.event_id)
-                    .where(Event.daily_log_id == log_id, EventAnimalLink.is_active.is_(True)))).scalars().all()
-                affected = set()
-                for link in links:
-                    if link.reproductive_payload:
-                        link.reproductive_payload = {**link.reproductive_payload, 'date': log.log_date.isoformat()}
-                        affected.add(link.animal_id)
-                await db.flush()
-                for animal_id in sorted(affected):
-                    await _replay_daily_reproduction(db, animal_id)
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            await _restore_after_rollback(db, log)
-            logger.warning("Daily log date changed but reproductive replay failed", exc_info=True)
 
     # Reload with relationships for the response
     result = await db.execute(
@@ -629,6 +655,13 @@ async def update_event(
         await db.refresh(event)
         return EventResponse.model_validate(event)
 
+    death_payload = None
+    if effective_type == EventType.DEATH:
+        death_payload = EventCreate.model_validate({**{f: getattr(event, f, None) for f in EventCreate.model_fields},
+                                                   **data.model_dump(exclude_unset=True)})
+        await validate_death(db, death_payload, location_id, event.daily_log.log_date,
+                             existing_id=event.id if event.event_type == EventType.DEATH else None)
+
     effective_result = data.pd_result if 'pd_result' in data.model_fields_set else event.pd_result
     if effective_type == EventType.PD_TEST and effective_result is None:
         raise HTTPException(status_code=400, detail="A PD test requires result pregnant or open")
@@ -638,7 +671,7 @@ async def update_event(
     # ADDED: Type-specific field guard — reject fields that don't apply to event_type
     _type_fields: dict = {
         EventType.PD_TEST: {"pd_result", "months_pregnant"},
-        EventType.DEATH:    {"cause_of_death", "disease_id", "days_sick", "attending_vet"},
+        EventType.DEATH:    {"cause_of_death", "disease_id", "days_sick", "attending_vet", *DEATH_FIELDS},
         EventType.BIRTH:    {"mother_tag", "offspring_tags"},
         EventType.SOLD:     {"buyer_name", "buyer_phone", "buyer_address", "sale_price"},
         EventType.GIFT_IN:  {"gift_party_name", "gift_party_phone", "gift_reason"},
@@ -664,10 +697,12 @@ async def update_event(
                 event.mother_tag if old_type == EventType.ABORTION else None),
             animal_tags=data.animal_tags if data.animal_tags is not None else event.animal_tags)
 
-    # Undo the OLD event's animal-register effects (best-effort, own commit, before any stock change)
+    transactional = old_type in _PRODUCTIVITY_EVENTS or effective_type in _PRODUCTIVITY_EVENTS
+    # Productivity effects share the event/stock transaction.
     daily_log = event.daily_log
     sync_warnings: List[str] = await _reverse_animal_sync(
-        db, _event_snapshot(event, location_id, daily_log.log_date), restore=(event, daily_log)
+        db, _event_snapshot(event, location_id, daily_log.log_date), restore=(event, daily_log),
+        transactional=transactional
     )
 
     # Reverse the old stock changes if it was a stock event
@@ -755,6 +790,14 @@ async def update_event(
     if data.gift_reason is not None:
         event.gift_reason = data.gift_reason
 
+    if death_payload is not None:
+        for name, value in death_values(death_payload).items():
+            setattr(event, name, value)
+        event.animal_tags = death_payload.animal_tags
+        event.is_stock_event = True
+        if old_type != EventType.DEATH:
+            event.logged_at = datetime.now(timezone.utc)
+
     # Apply new stock changes
     if event.is_stock_event:
         new_event_data = EventCreate(
@@ -776,10 +819,12 @@ async def update_event(
     if event.event_type == EventType.ABORTION:
         await _close_abortion(db, event, daily_log, current_user.id)
 
+    if transactional:
+        sync_warnings += await _sync_animals_from_event(db, event, daily_log, current_user, transactional=True)
     await db.commit()
 
-    # Re-apply the NEW event to the animal register (best-effort, after the stock commit)
-    sync_warnings += await _sync_animals_from_event(db, event, daily_log, current_user)
+    if not transactional:
+        sync_warnings += await _sync_animals_from_event(db, event, daily_log, current_user)
     await db.refresh(event)
 
     return EventResponse(
@@ -798,6 +843,7 @@ async def update_event(
         animal_tags=event.animal_tags,
         pd_result=event.pd_result,
         months_pregnant=event.months_pregnant,
+        **(await death_response(db, event)),
         cause_of_death_id=event.cause_of_death_id,
         cause_of_death=event.cause_of_death,
         disease_id=event.disease_id,
@@ -839,10 +885,10 @@ async def delete_event(
     location_id = event.daily_log.location_id
     daily_log = event.daily_log
     
-    # Undo the event's animal-register effects first (best-effort, own commit)
+    # Productivity reversals stay inside this delete transaction.
     sync_warnings = await _reverse_animal_sync(
         db, _event_snapshot(event, location_id, daily_log.log_date), deleting=True,
-        restore=(event, daily_log),
+        restore=(event, daily_log), transactional=event.event_type in _PRODUCTIVITY_EVENTS,
     )
     # Any history row still pointing at this event (e.g. reverse failed) must not block the delete
     await db.execute(

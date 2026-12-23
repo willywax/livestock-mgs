@@ -44,8 +44,12 @@ class FamilyCalving(BaseModel):
 
 class FamilyProductivity(BaseModel):
     calvings: int
+    abortions: int = 0
+    stillbirths: int = 0
+    offspring_died_before_weaning: int = 0
+    calving_records: List[dict] = Field(default_factory=list, exclude=True)
     live_calves: int
-    weaning_base: int                     # registered live calves born >= 7 months ago
+    weaning_base: int                     # all live-born calves (including those under 7 months)
     weaned: int
     weaned_pct: Optional[float] = None
     avg_interval_days: Optional[float] = None
@@ -65,6 +69,9 @@ class AnimalFamilyResponse(BaseModel):
     sire: str = "Not recorded"
     offspring: Optional[List[FamilyCalving]] = None   # females only
     productivity: Optional[FamilyProductivity] = None  # females only
+    productivity_this_year: Optional[FamilyProductivity] = None
+    productivity_year: Optional[int] = None
+    productivity_as_of: Optional[date] = None
     siblings: List[FamilyAnimalRef] = []
     temp_tag_max_days: int
 

@@ -2,7 +2,7 @@
 
 Calvings come from reproductive_cycles only (decision 0013); results via cycle_result (0014).
 A dam is `animals.dam_id`, else `mother_tag` naming exactly one female of the same species at the
-calf's farm (the same rule as routers/animals.py `_mother_animal_ids`). Decision 0015.
+calf's farm for lineage display. Productivity uses authoritative dam_id (decision 0018).
 """
 from datetime import date, datetime, timezone
 from typing import Dict, Iterable, List, Optional
@@ -11,18 +11,15 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models import (Animal, AnimalDamChange, AnimalIdentifier, AnimalSex, AnimalStatus, Category, DailyLog,
-                    DeathCause, Event, EventAnimalLink, EventType, Location, ReproductiveCycle, SaleDetail)
-from schemas.animal_family import (AnimalFamilyResponse, FamilyAnimalRef, FamilyCalf, FamilyCalving,
-                                   FamilyProductivity)
+from models import (Animal, AnimalDamChange, AnimalIdentifier, AnimalSex, AnimalStatus, Category,
+                    EventType, Location, ReproductiveCycle)
+from schemas.animal_family import AnimalFamilyResponse, FamilyAnimalRef, FamilyCalf, FamilyCalving
 from services.births import TEMP_TAG_MAX_DAYS
-from services.calving import months_before
 from services.cycle_outcome import ABORTED, CALVED, GESTATION_DAYS, cycle_result, today_eat
 from services.dam_resolution import born_on
 from services.tag_search import normalize_tag, normalized_tag_sql, tag_match
+from services.dam_productivity import dam_productivity, exits_of, productivity_inputs, refresh_dam_summary
 
-WEAN_MONTHS = 7
-_EXIT_EVENTS = (EventType.SOLD, EventType.GIFT_OUT, EventType.DEATH, EventType.MISSING)
 
 
 def invalid(message):
@@ -73,7 +70,7 @@ async def children_of(db: AsyncSession, dam: Animal) -> List[Animal]:
     )))).scalars().all()
     out = []
     for a in found:
-        if a.dam_id == dam.id or a.id in cycle_ids or (a.dam_id is None and await _tag_dam(db, a) == dam.id):
+        if a.dam_id == dam.id or (a.dam_id is None and (a.id in cycle_ids or await _tag_dam(db, a) == dam.id)):
             out.append(a)
     return out
 
@@ -89,32 +86,6 @@ async def _refs(db, animals: Iterable[Animal]) -> Dict[int, FamilyAnimalRef]:
         animal_id=a.id, tag_number=a.tag_number, sex=_value(a.sex), category=cats.get(a.category_id),
         farm=farms.get(a.location_id), status=_value(a.status),
         birth_date=born_on(a.birth_date, a.acquisition_type, a.acquisition_date)) for a in animals}
-
-
-async def exits_of(db, animal_ids) -> Dict[int, dict]:
-    """Latest active SOLD / GIFT_OUT / DEATH / MISSING daily-log event per animal: date, type, price, cause."""
-    ids = set(animal_ids)
-    if not ids:
-        return {}
-    rows = (await db.execute(
-        select(EventAnimalLink.animal_id, Event.event_type, Event.count, DailyLog.log_date,
-               SaleDetail.price_per_head, SaleDetail.total_price, DeathCause.name, Event.cause_of_death)
-        .join(Event, Event.id == EventAnimalLink.event_id)
-        .join(DailyLog, DailyLog.id == Event.daily_log_id)
-        .outerjoin(SaleDetail, SaleDetail.event_id == Event.id)
-        .outerjoin(DeathCause, DeathCause.id == Event.cause_of_death_id)
-        .where(EventAnimalLink.animal_id.in_(ids), EventAnimalLink.role == "subject",
-               EventAnimalLink.is_active.is_(True), Event.event_type.in_(_EXIT_EVENTS))
-        .order_by(DailyLog.log_date, Event.id))).all()
-    out = {}
-    for r in rows:  # ordered oldest first: the latest exit wins
-        price = r.price_per_head
-        if price is None and r.total_price is not None and r.count:
-            price = r.total_price / r.count
-        out[r.animal_id] = dict(type=r.event_type, date=r.log_date,
-                                price=float(price) if price is not None else None,
-                                cause=r.name or r.cause_of_death)
-    return out
 
 
 def _age_label(days: Optional[int]) -> str:
@@ -149,17 +120,6 @@ def _note(animal: Animal, exit_: Optional[dict], age_days: Optional[int]) -> Opt
     return None
 
 
-def _is_weaned(animal: Animal, born: date, exit_: Optional[dict], today: date) -> Optional[bool]:
-    """None: not yet 7 months old (outside the base). Alive at 7 months, or left (sold, died...) at >= 7 months."""
-    mark = months_before(born, -WEAN_MONTHS)  # born + 7 months
-    if mark > today:
-        return None
-    if animal.status in (AnimalStatus.ACTIVE, AnimalStatus.TRANSFERRED):
-        return True
-    left = _exit_date(animal, exit_)
-    return left is not None and left >= mark
-
-
 # ---------------------------------------------------------------- payload
 async def build_family(db: AsyncSession, animal: Animal, today: Optional[date] = None) -> AnimalFamilyResponse:
     today = today or today_eat()
@@ -175,7 +135,11 @@ async def build_family(db: AsyncSession, animal: Animal, today: Optional[date] =
         temp_tag_max_days=TEMP_TAG_MAX_DAYS,
     )
     if animal.sex == AnimalSex.FEMALE:
-        family.offspring, family.productivity = await _offspring(db, animal, today)
+        family.offspring = await _offspring(db, animal, today)
+        inputs = await productivity_inputs(db, [animal.id], today)
+        family.productivity = await dam_productivity(db, animal.id, today=today, _inputs=inputs)
+        family.productivity_this_year = await dam_productivity(db, animal.id, today.year, today=today, _inputs=inputs)
+        family.productivity_year, family.productivity_as_of = today.year, today
     return family
 
 
@@ -184,11 +148,10 @@ async def _offspring(db, dam: Animal, today: date):
                                            .order_by(ReproductiveCycle.cycle_number))).scalars().all()
               if cycle_result(c) in (CALVED, ABORTED)]
     children = {a.id: a for a in await children_of(db, dam)}
-    exits = await exits_of(db, children)
+    exits = await exits_of(db, children, today)
     counts = await _own_offspring_counts(db, [a.id for a in children.values() if a.sex == AnimalSex.FEMALE])
     farms = dict((await db.execute(select(Location.id, Location.name)
                                    .where(Location.id.in_({a.location_id for a in children.values()} or {-1})))).all())
-    stats = dict(live=0, base=0, weaned=0, sold=0, sales=0.0, unpriced=0)
 
     def calf_row(outcome, a: Optional[Animal], sex=None, tag=None, temp=False, fallback_born=None):
         if a is None:
@@ -198,17 +161,6 @@ async def _offspring(db, dam: Animal, today: date):
         end = today if a.status in (AnimalStatus.ACTIVE, AnimalStatus.TRANSFERRED) else (_exit_date(a, exit_) or today)
         age = (end - born).days if born and end >= born else None
         temp_age = (today - born).days if born else None
-        if outcome == "LIVE":
-            weaned = _is_weaned(a, born, exit_, today) if born else None
-            if weaned is not None:
-                stats["base"] += 1
-                stats["weaned"] += int(weaned)
-            if a.status == AnimalStatus.SOLD and not (exit_ and exit_["type"] == EventType.GIFT_OUT):
-                stats["sold"] += 1
-                if exit_ and exit_["price"] is not None:
-                    stats["sales"] += exit_["price"]
-                else:
-                    stats["unpriced"] += 1
         return FamilyCalf(
             outcome=outcome, animal_id=a.id, tag_number=a.tag_number, is_temp_tag=bool(a.is_temp_tag),
             temp_tag_overdue=bool(a.is_temp_tag and temp_age is not None and temp_age > TEMP_TAG_MAX_DAYS),
@@ -219,22 +171,19 @@ async def _offspring(db, dam: Animal, today: date):
             note=_note(a, exit_, age), offspring_count=counts.get(a.id) if a.sex == AnimalSex.FEMALE else None)
 
     groups, seen = [], set()
-    calvings, intervals = 0, []
     for c in cycles:
         result = cycle_result(c)
         group = FamilyCalving(cycle_id=c.id, cycle_number=c.cycle_number, calving_date=c.actual_calving_date, result=result,
                               abortion_stage=_value(c.abortion_stage))
         if result == CALVED:
-            calvings += 1
-            if c.calving_interval_days is not None:
-                intervals.append(c.calving_interval_days)
             rows = c.offspring or ([dict(outcome="LIVE", animal_id=c.calf_animal_id)] if c.calf_animal_id else [])
             for r in rows:
                 a = children.get(r.get("animal_id"))
+                if r.get("animal_id") and a is None:
+                    continue
                 if a:
                     seen.add(a.id)
                 outcome = "LIVE" if r.get("outcome") == "LIVE" else "STILLBIRTH"
-                stats["live"] += int(outcome == "LIVE")
                 group.calves.append(calf_row(outcome, a, sex=r.get("sex"), tag=r.get("tag"),
                                              temp=bool(r.get("temp")), fallback_born=c.actual_calving_date))
         groups.append(group)
@@ -242,36 +191,12 @@ async def _offspring(db, dam: Animal, today: date):
         groups.append(FamilyCalving(calving_date=born_on(a.birth_date, a.acquisition_type, a.acquisition_date),
                                     result="NO_RECORD", calves=[calf_row("LIVE", a)]))
     groups.sort(key=lambda g: (g.calving_date or date.min, g.cycle_number or 0), reverse=True)
-    last = max((c.actual_calving_date for c in cycles if cycle_result(c) == CALVED and c.actual_calving_date),
-               default=None)
-    productivity = FamilyProductivity(
-        calvings=calvings, live_calves=stats["live"], weaning_base=stats["base"], weaned=stats["weaned"],
-        weaned_pct=round(100 * stats["weaned"] / stats["base"], 1) if stats["base"] else None,
-        avg_interval_days=round(sum(intervals) / len(intervals), 1) if intervals else None,
-        last_calving_date=last, offspring_sold=stats["sold"], offspring_sales_tzs=round(stats["sales"], 2),
-        offspring_sold_unpriced=stats["unpriced"])
-    return groups, productivity
+    return groups
 
 
 async def _own_offspring_counts(db, female_ids) -> Dict[int, int]:
-    """Live offspring per female: LIVE rows in her calved cycles plus dam_id children outside them."""
-    ids = set(female_ids)
-    if not ids:
-        return {}
-    counts = {i: 0 for i in ids}
-    in_cycles: Dict[int, set] = {i: set() for i in ids}
-    for c in (await db.execute(select(ReproductiveCycle).where(ReproductiveCycle.animal_id.in_(ids)))).scalars():
-        if cycle_result(c) != CALVED:
-            continue
-        for r in c.offspring or ([dict(outcome="LIVE", animal_id=c.calf_animal_id)] if c.calf_animal_id else []):
-            if r.get("outcome") == "LIVE":
-                counts[c.animal_id] += 1
-                if r.get("animal_id"):
-                    in_cycles[c.animal_id].add(r["animal_id"])
-    for child_id, dam_id in (await db.execute(select(Animal.id, Animal.dam_id).where(Animal.dam_id.in_(ids)))).all():
-        if child_id not in in_cycles[dam_id]:
-            counts[dam_id] += 1
-    return counts
+    inputs = await productivity_inputs(db, female_ids)
+    return {i: (await dam_productivity(db, i, _inputs=inputs)).live_calves for i in female_ids}
 
 
 # ---------------------------------------------------------------- Set dam
@@ -312,7 +237,10 @@ async def set_dam(db: AsyncSession, animal: Animal, dam_tag: str, *, user_id: in
         animal_id=animal.id, old_dam_id=animal.dam_id, new_dam_id=dam.id, old_mother_tag=animal.mother_tag,
         new_mother_tag=dam.tag_number, age_checked=age_checked, note=(note or "").strip() or None,
         changed_by=user_id, changed_at=datetime.now(timezone.utc)))
+    old_dam_id = animal.dam_id
     animal.dam_id = dam.id
     animal.mother_tag = dam.tag_number
     await db.flush()
+    for dam_id in sorted({i for i in (old_dam_id, dam.id) if i}):
+        await refresh_dam_summary(db, dam_id)
     return dam, age_checked

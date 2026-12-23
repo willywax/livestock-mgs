@@ -56,3 +56,28 @@ test('age labels', () => {
   expect(formatAgeDays(800)).toBe('2 yrs 2 mo');
   expect(formatAgeDays(null)).toBe('—');
 });
+
+
+test('compares this year with lifetime and displays zero losses and live-calf denominator', async () => {
+  getAnimalFamily.mockResolvedValue({ data: { ...family, productivity_year: 2026, productivity_as_of: '2026-12-21',
+    productivity_this_year: { ...family.productivity, calvings: 1, live_calves: 3, weaned: 1,
+      weaned_pct: 33.3, abortions: 0, stillbirths: 2, offspring_died_before_weaning: 1,
+      avg_interval_days: null, last_calving_date: null, offspring_sold: 0, offspring_sales_tzs: 0 },
+    productivity: { ...family.productivity, abortions: 3, stillbirths: 4, offspring_died_before_weaning: 2 },
+  } });
+  await act(async () => root.render(<FamilyTab animalId={1} isAdmin={false} />));
+  const table = container.querySelector('[data-testid="family-productivity"]');
+  expect(table.textContent).toContain('This year (2026)');
+  expect(table.textContent).toContain('Lifetime');
+  const rows = Object.fromEntries([...table.querySelectorAll('tbody tr')].map((r) => {
+    const cells = [...r.querySelectorAll('td')].map((c) => c.textContent);
+    return [cells[0], cells.slice(1)];
+  }));
+  expect(rows.Calvings).toEqual(['1', '2']);
+  expect(rows.Abortions).toEqual(['0', '3']);
+  expect(rows.Stillbirths).toEqual(['2', '4']);
+  expect(rows.Weaned).toEqual(['1 / 3 (33.3%)', '1 / 2 (50%)']);
+  expect(rows['Died before weaning']).toEqual(['1', '2']);
+  expect(rows['Avg interval']).toEqual(['—', '400 d']);
+  expect(rows['Last calving'][0]).toBe('—');
+});

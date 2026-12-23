@@ -179,8 +179,6 @@ def _repro_step(state, payload):
                      services_without_conception=0)
     elif kind == 'abortion':
         state.update(reproductive_status='open', months_pregnant=None)
-        if payload.get('clear_calving'):
-            state['last_calving_date'] = None
 
 
 async def _replay_daily_reproduction(db, animal_id):
@@ -198,11 +196,15 @@ async def _replay_daily_reproduction(db, animal_id):
             continue  # historical events must not overwrite a newer pre-journal observation
         _repro_step(state, link.reproductive_payload)
     for field in _REPRO_FIELDS:
+        if field == "last_calving_date":
+            continue  # Only refresh_dam_summary writes the canonical calving cache.
         value = state[field]
         if field in ('last_pd_date', 'last_calving_date') and value:
             value = date.fromisoformat(value)
         setattr(animal, field, value)
     db.add(animal)
+    from services.dam_productivity import refresh_dam_summary
+    await refresh_dam_summary(db, animal_id)
 
 
 async def _record_external_reproduction(db, animal, event):
@@ -363,8 +365,8 @@ async def _backfill_daily_event_links(db, apply=False):
 
 
 async def _sync_animals_from_event(db: AsyncSession, event: Event, daily_log: DailyLog,
-                                   current_user: User) -> List[str]:
-    """Births are strict and transactional; other register sync remains best-effort."""
+                                   current_user: User, *, transactional=False) -> List[str]:
+    """With transactional=True, propagate errors and leave commit/rollback to the caller."""
     if getattr(event, "event_type", None) == EventType.BIRTH:
         from services.births import save_daily_birth
         await save_daily_birth(db, event, daily_log, current_user.id)
@@ -493,10 +495,17 @@ async def _sync_animals_from_event(db: AsyncSession, event: Event, daily_log: Da
             async with db.begin_nested():
                 await _sync_daily_links(db, event, daily_log, current_user, warnings)
         except Exception:
+            if transactional:
+                raise
             logger.warning("Daily-log reproductive/link sync skipped for event %s", event_id, exc_info=True)
             warnings.append("Daily-log reproductive/link sync failed; event saved, review the animal register")
-        await db.commit()
+        from services.dam_productivity import refresh_event_dams
+        await refresh_event_dams(db, event_id)
+        if not transactional:
+            await db.commit()
     except Exception:
+        if transactional:
+            raise
         logger.warning("Animal register sync failed for event %s", event_id, exc_info=True)
         try:
             await db.rollback()
@@ -519,8 +528,8 @@ _REVERSIBLE_STATUS = {
 
 
 async def _reverse_animal_sync(db: AsyncSession, snap: SimpleNamespace, deleting: bool = False,
-                               restore: tuple = ()) -> List[str]:
-    """Undo an event's register effects (snapshot of the OLD event). Never raises; returns warnings.
+                               restore: tuple = (), *, transactional=False) -> List[str]:
+    """Undo register effects. Transactional callers receive errors; legacy callers receive warnings.
 
     Animals auto-created by bought/gift_in/birth events are never deleted (they may already
     have photos, notes or history); a warning is returned when the event is being deleted.
@@ -577,10 +586,17 @@ async def _reverse_animal_sync(db: AsyncSession, snap: SimpleNamespace, deleting
                 async with db.begin_nested():
                     await _remove_daily_reproduction(db, snap.id, warnings)
             except Exception:
+                if transactional:
+                    raise
                 logger.warning("Reproductive reversal failed for deleted event %s", snap.id, exc_info=True)
                 warnings.append("Reproductive reversal failed; review the animal register")
-        await db.commit()
+        from services.dam_productivity import refresh_event_dams
+        await refresh_event_dams(db, snap.id)
+        if not transactional:
+            await db.commit()
     except Exception:
+        if transactional:
+            raise
         logger.exception("Animal register reverse failed for event %s", snap.id)
         try:
             await db.rollback()

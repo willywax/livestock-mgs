@@ -5,6 +5,7 @@ Runs on every process start (see server.py). Rules from CLAUDE.md apply: only nu
 create_all() never migrates existing tables. Never run this against a real DB just to "inspect".
 """
 import logging
+from pathlib import Path
 
 from sqlalchemy import func, select, text
 
@@ -29,6 +30,9 @@ async def apply_additive_ddl() -> None:
             "ALTER TABLE events ADD COLUMN IF NOT EXISTS "
             "cause_of_death_id INTEGER REFERENCES death_causes(id)"
         ))
+        for statement in (Path(__file__).parent / 'migrations' / 'add_death_logging.sql').read_text().split(';'):
+            if statement.strip():
+                await conn.execute(text(statement))
         await _seed_death_causes(conn)
         # Add vaccine_type_id to farm_health_events if not already present.
         # IF NOT EXISTS makes this idempotent on every restart.

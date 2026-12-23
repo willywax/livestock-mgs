@@ -21,6 +21,9 @@ from services.stock import apply_event_to_stock
 from services.tag_search import tag_match
 from services.births import save_birth, retag_temporary
 from schemas.animals import MatchedTag
+from schemas.death_logging import AnimalDeathCreate
+from services.death_logging import save_animal_death
+from services.dam_productivity import exits_of
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -52,7 +55,10 @@ async def _mother_animal_ids(db: AsyncSession, animals: List[Animal]) -> dict:
 
 async def _animal_response_resolved(db: AsyncSession, animal: Animal) -> AnimalResponse:
     ids = await _mother_animal_ids(db, [animal])
-    return _animal_response(animal, ids.get(animal.id))
+    response = _animal_response(animal, ids.get(animal.id))
+    exits = await exits_of(db, [animal.id]) if animal.status == AnimalStatus.DEAD else {}
+    response.death_cause = exits.get(animal.id, {}).get("cause")
+    return response
 
 
 def _animal_response(animal: Animal, mother_animal_id: Optional[int] = None) -> AnimalResponse:
@@ -183,6 +189,9 @@ async def list_animals(
     animals = (await db.execute(query)).scalars().all()
     mother_ids = await _mother_animal_ids(db, animals)
     items = [_animal_response(a, mother_ids.get(a.id)) for a in animals]
+    exits = await exits_of(db, [a.id for a in animals if a.status == AnimalStatus.DEAD])
+    for item in items:
+        item.death_cause = exits.get(item.id, {}).get('cause')
     if items:
         tags_by_animal = {item.id: [] for item in items}
         identifiers = (await db.execute(select(
@@ -563,6 +572,22 @@ async def replace_animal_tag(
         raise HTTPException(status_code=409, detail="Tag already in use at this location")
     return ReplaceTagResponse(message="Tag replaced", old_tag=old_tag, new_tag=new_tag, animal_id=animal_pk)
 
+@router.post("/animals/{animal_id}/death", response_model=AnimalResponse)
+async def record_animal_death(
+    animal_id: int, data: AnimalDeathCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.DATA_ENTRY)),
+):
+    animal = await db.get(Animal, animal_id)
+    if animal is None:
+        raise HTTPException(status_code=404, detail="Animal not found")
+    await save_animal_death(db, animal, data, current_user)
+    await db.commit()
+    animal = (await db.scalars(select(Animal).options(selectinload(Animal.category),
+        selectinload(Animal.location), selectinload(Animal.creator)).where(Animal.id == animal_id))).one()
+    return await _animal_response_resolved(db, animal)
+
+
 @router.put("/animals/{animal_id}", response_model=AnimalResponse)
 async def update_animal(
     animal_id: int,
@@ -575,6 +600,11 @@ async def update_animal(
     if not animal:
         raise HTTPException(status_code=404, detail="Animal not found")
 
+    if data.status == AnimalStatus.DEAD:
+        if any(getattr(data, key) is not None and getattr(data, key) != getattr(animal, key)
+               for key in ('tag_number', 'location_id', 'category_id')):
+            raise HTTPException(status_code=422, detail="Save animal tag, farm or category changes before recording death.")
+        await save_animal_death(db, animal, data, current_user)
     if data.tag_number is not None and data.tag_number != animal.tag_number and animal.is_temp_tag:
         await retag_temporary(db, animal, data.tag_number.strip(), current_user.id)
     if data.tag_number is not None and data.tag_number != animal.tag_number:
@@ -620,10 +650,12 @@ async def update_animal(
         animal.father_tag = data.father_tag
     if data.notes is not None:
         animal.notes = data.notes
-    if data.status is not None:
+    if data.status is not None and data.status != AnimalStatus.DEAD:
         animal.status = data.status
         animal.status_changed_at = datetime.now(timezone.utc)
 
+    from services.dam_productivity import refresh_related_dams
+    await refresh_related_dams(db, [animal])
     await db.commit()
 
     result = await db.execute(

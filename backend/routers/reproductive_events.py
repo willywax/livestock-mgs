@@ -91,9 +91,11 @@ async def reproductive_summary(
     events = (await db.execute(select(ReproductiveEvent).where(ReproductiveEvent.animal_id == animal_id)
                               .order_by(ReproductiveEvent.event_date.desc(), ReproductiveEvent.id.desc())
                               .limit(5))).scalars().all()
+    from services.dam_productivity import dam_productivity
+    productivity = await dam_productivity(db, animal_id)
     services = animal.services_without_conception or 0
     return ReproductiveSummaryResponse(
-        status=animal.reproductive_status or "unknown", last_calving_date=animal.last_calving_date,
+        status=animal.reproductive_status or "unknown", last_calving_date=productivity.last_calving_date,
         last_pd_date=animal.last_pd_date, months_pregnant=animal.months_pregnant,
         services_without_conception=services, is_repeat_breeder=services >= REPEAT_BREEDER_THRESHOLD,
         events=[ReproductiveEventResponse.model_validate(event) for event in events],

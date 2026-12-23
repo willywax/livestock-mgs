@@ -180,6 +180,8 @@ async def save_sale_detail(
         await db.flush()
         await db.refresh(detail)
         response = await _sale_detail_response(db, detail)
+        from services.dam_productivity import refresh_event_dams
+        await refresh_event_dams(db, event_id)
         await db.commit()
         return response
     except Exception:

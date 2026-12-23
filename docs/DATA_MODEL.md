@@ -1,4 +1,6 @@
 # Data model
+
+> 2026-12-22 (decision 0018): `animals.lifetime_calvings` and `last_calving_date` are derived compatibility caches refreshed only through `refresh_dam_summary`. There is no dam interval column: `reproductive_cycles.calving_interval_days` and `days_to_service` are repaired by the same helper. Reads of productivity derive intervals from CALVED dates; no schema migration. Identifier CSV dates are preserved as CALVED cycles with `source=IMPORT_LAST_CALVING` and unknown calf outcome. See [definitions and repair](FAMILY_PRODUCTIVITY.md).
 Every column, constraint and an ER diagram: [context/data-model.md](context/data-model.md). Source: `backend/models/` package (enums.py, core.py, animals.py, health.py, reproduction.py, reconciliation.py, sales.py, mortality.py).
 
 ## Entities (33 tables in the models package, 2026-12-21)
@@ -20,6 +22,8 @@ Core: `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `dis
 Every column is listed in [context/data-model.md](context/data-model.md). No column was dropped, renamed, retyped or tightened.
 
 Legacy: table `registry_sync_outbox` still exists in existing databases but has no model; never drop it in routine work.
+
+> 2026-12-23 (decision 0019): six nullable death columns on `events` (`death_type`, `last_seen_healthy`, `sick_since`, `predator`, `slaughter_reason`, `logged_at`); see context/data-model.md. New deaths always link their animals (`event_animal_links` role `subject`), so `count` equals the linked animals; legacy rows may not.
 
 ## Invariants
 - Stock is per Location + Species + Category. `stock_levels` = opening balance + applied events; the recompute endpoint is the repair path.

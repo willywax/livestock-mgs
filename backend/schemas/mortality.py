@@ -69,6 +69,7 @@ class MortalityByFarm(MortalityBySpecies):
 
 class MortalityByCause(BaseModel):
     cause_name: str
+    cause_id: Optional[int] = None  # drill-down key for GET /api/deaths?cause_id=
     count: int
     pct_of_total: float
 

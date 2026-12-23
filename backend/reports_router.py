@@ -438,6 +438,9 @@ async def reproductive_status_report(
         if not statuses or effective in statuses:
             records.append((r, effective, source, expected))
 
+    from services.dam_productivity import dam_productivity, productivity_inputs
+    inputs = await productivity_inputs(db, [r.id for r, _, _, _ in records], today)
+    productivity = {r.id: await dam_productivity(db, r.id, today=today, _inputs=inputs) for r, _, _, _ in records}
     tags = await _tags_by_animal(db, [r.id for r, _, _, _ in records])
     by_status = {name: 0 for name in REPORT_STATUSES}
     by_status["unknown"] = 0
@@ -447,8 +450,9 @@ async def reproductive_status_report(
         ReproStatusRow(
             tag_number=r.tag_number, tags=tags.get(r.id, []), location_name=r.location_name,
             species=r.species.value, cycle_status=effective, status_source=source,
-            last_calving_date=r.last_calving_date, calving_interval_days=r.calving_interval_days,
-            lifetime_calvings=r.lifetime_calvings, months_pregnant=r.months_pregnant,
+            last_calving_date=productivity[r.id].last_calving_date,
+            calving_interval_days=(productivity[r.id].calving_records[-1]["interval"] if productivity[r.id].calving_records else None),
+            lifetime_calvings=productivity[r.id].calvings, months_pregnant=r.months_pregnant,
             last_pd_date=r.last_pd_date, expected_calving_date=expected,
         )
         for r, effective, source, expected in records

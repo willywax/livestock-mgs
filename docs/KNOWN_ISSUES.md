@@ -47,7 +47,7 @@ Best-effort sync of non-birth daily-log events to the register, verified on SQLi
 - `updated_at` changes on any cycle edit, so a note fix makes an old cycle "recent" in the status precedence. OVERDUE uses 283/150-day gestations (sheep 147 on the status board) and needs `months_pregnant` or a cycle expected date. "Today" is UTC+03:00.
 - Abortion report: de-duplication is by exact dam and date, so one abortion recorded on different days by two sources counts twice. An untagged daily-log row cannot be matched against cycle/Reproduction rows. Untagged rows filter on the event's species and the log's location; tagged rows on the dam's current record.
 - `mother_tag` matching in reports is the tiered tag search within species, preferring the calf's location. `mother_animal_id` (routers/animals.py) is same-location only, so the two can disagree.
-- Reproduction KPIs: `live_calvings` adds daily-log BIRTH offspring counts to cycle calvings not covered by a linked birth event; old unlinked births can count twice. `conception_rate` mixes PD_TEST event counts with cycle PD results. `open_cows` uses register Koo females only. Not checked in a browser.
+- Reproduction KPIs: `live_calvings` now uses the shared cycle-derived productivity projection (decision 0018); historical count-only births need source backfill. `conception_rate` mixes PD_TEST event counts with cycle PD results. `open_cows` uses register Koo females only. Not checked in a browser.
 
 ## Cycle results and closing old cycles (`feat/cycle-outcome`, `feat/family-tab`)
 - Strict abortion close (commit 025247a, 2026-12-21): a named dam tag that is not one registered female returns 422. Untagged abortions save as "dam pending" and wait on the To tag page for a year (red after `ABORTION_RETAG_DAYS`, 30; reminder only).
@@ -67,10 +67,11 @@ Best-effort sync of non-birth daily-log events to the register, verified on SQLi
 - Excel export is Excel 2003 XML (`.xls`; Excel warns). CSV tag columns are written as `="TAG"`.
 - The report loads all cycles into memory per call (fine at current scale). Not run on PostgreSQL or in a browser.
 
-## Family tab (`feat/family-tab`)
+## Family tab (`feat/family-tab`, `fix/family-productivity`)
+- Shared calculations and same-transaction cache refreshes are implemented (decision 0018). The recompute script has not been run on a live database. PostgreSQL locking/concurrency and interactive browser behavior remain unverified.
 - `PUT /api/animals/{id}` still lets admin and data_entry edit `mother_tag` with no audit row; only Set dam is logged.
 - Children found by `mother_tag` are prefiltered on exact normalised tag equality, so a `mother_tag` matching only by suffix or prefix is not listed as offspring or sibling.
-- A female's own offspring count uses her cycles and `dam_id` children, not `mother_tag` text.
+- Productivity and own-offspring counts require `dam_id` for registered children; unresolved legacy `mother_tag`/cycle-only links need the source backfill. The lineage display can still show inferred children.
 - Weaned/exit dates come from the latest active SOLD/GIFT_OUT/DEATH/MISSING daily-log link, else `status_changed_at`; a sold or dead calf with neither counts as not weaned.
 - Set dam does not move the calf into the dam's cycles ("no calving record" until one is recorded or backfilled). The sire is never recorded.
 - The family endpoint runs one tag lookup per candidate child (N+1); not meant for lists. Not on PostgreSQL or in a browser.
@@ -90,6 +91,15 @@ Best-effort sync of non-birth daily-log events to the register, verified on SQLi
 - The original report fields (`by_species`, `by_farm`, average stock) ignore register transitions; the new fields include them, so per-category figures can disagree.
 - Calf loss covers registered calves only; a death with no linked DEATH event uses `status_changed_at`. A death without a category shows as "Uncategorised" with at risk 0. Insights need last year's animals and are English only. The default bucket is never `month` (pass `bucket=month`).
 - `MortalityDashboard.jsx` does not show the new fields yet (R16). Verified on SQLite and a throwaway PostgreSQL 16 container; not over HTTP on PostgreSQL or in a browser.
+
+## Death logging and records (`feat/death-logging`, decision 0019)
+- No death review exists: `cause_confirmed`, `preventable`, reviewer fields are always null and `review_status` is always `unreviewed`, so `review_status=reviewed` and `preventable=yes|no` always return nothing.
+- "Health events for that animal" are its `animal_notes`; no per-animal treatment record exists. Event edits are not audited, so the record's change history shows only "logged".
+- `cause` text matches the structured cause name, or the free text when no structured cause is set; an event with free text equal to a cause name but no `cause_id` matches `cause` but not the dashboard bar (which drills by `cause_id`).
+- The dashboard's year analytics (category rows, cause matrix, insights, tiles) are not rendered yet (R16), so they have no links. The API filters that reproduce them exist (`year`, `category`, `species`), except the cause matrix `Unknown` cell (no "no cause" filter).
+- `animals.dam_id` gives the dam tag, falling back to `mother_tag` text. Legacy untagged rows have no sex or age, so they drop out of `sex`/`age_group` filters.
+- `add_death_logging.sql` runs on every startup (bootstrap). Its two UPDATEs only touch rows with a NULL `logged_at` or a legacy death with a drifted timestamp. Not run on PostgreSQL yet (dev-ai first). `scripts.diagnose_deaths` has not been run on any database.
+- Filtering past SQL is in Python over the date/farm/species/category/type-filtered rows; fine at farm scale, not for very large histories. Browser checks of the new pages and dashboard links were not done.
 
 ## Reports page
 - Checked by build only. Daily Summary filters location client-side; Upcoming Treatments filters species client-side; Treatment History requests at most 500 events. Herd Analytics dropped the old per-species death/abortion/sales cards.

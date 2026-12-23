@@ -19,13 +19,20 @@ Sizes: S = under a day, M = a few days, L = a week or more (estimates, Unverifie
 | R13 | Backend species-aware gestation default (sheep 147 or 150, goat 150) instead of the 283-day constant, and one shared table of gestation days | S | K23 | Additive backend change; agree the sheep value first |
 | R10 | CI workflow running backend SQLite and frontend jest suites (needs approval) | M | K15 | Frontend jest suites exist (11) |
 | R11 | Chemical rotation policy/inventory and notifications | L | PRD backlog | |
+| R22 | Death review: confirmed cause, preventable, reviewer, review status (list/export columns already exist as placeholders), plus per-animal treatment records and an audit of death edits | M | decision 0019 | Needs an additive table; scope via `/plan-feature`. R16 should link its new numbers through `lib/deathLinks.js` |
 | R14 | Optional follow-up to decision 0012: break up the largest modules (`routers/daily_logs.py`, `routers/reports.py` analytics, `services/animal_sync.py`, `services/cycle_outcome.py`); tidy cross-module underscore imports | M | maintainability | Behaviour-neutral |
+
+Death logging follow-up: run `python -m scripts.diagnose_deaths` on dev-ai (count of deaths with no linked animal), apply `add_death_logging.sql` there (bootstrap also runs it), browser-check the death form, Death records and dashboard links.
+
+Family productivity follow-up: preview `scripts.recompute_dam_summaries --dry-run` on the verified dev DB, inspect the changed count, then apply through an authorized release. Browser-check year/lifetime comparisons.
 
 Owner actions still open from the December branches: apply `add_tag_search_indexes.sql` (outside a transaction), `add_birth_tags.sql`, `add_cycle_source.sql`, `add_cycle_outcome.sql`, `add_animal_dam_changes.sql`, `add_mortality_year.sql`, `add_herd_opening_stale.sql` on the dev DB, then production; run `scripts.backfill_calvings` and `scripts.backfill_abortions` (dry run first); set `TEMP_TAG_MAX_DAYS`, the close-year job env vars and the Cloud Scheduler job; browser-check the new screens.
 
 ## Done
 | When | Branch | Item |
 |---|---|---|
+| 2026-12-23 | `feat/death-logging` | One death validator, structured death type fields, `logged_at`; death list/record/export and dashboard drill-down (decision 0019) |
+| 2026-12-22 | `fix/family-productivity` | Shared live productivity; transactional summary caches; year/lifetime Family comparison; idempotent repair script (decision 0018) |
 | 2026-12-20 | `fix/tag-search` | One server-side tiered tag search (exact, suffix, prefix; EID forms) for the register, pickers, dam resolution and lookup-by-id |
 | 2026-12-20 | `feat/birth-tags` | Births require a dam and one row per offspring (real or temporary tag, all species); `POST /api/births`; Animals > To tag queue (45 days) |
 | 2026-12-20 | `feat/calving` | Calving report from cycles only, calving rate (calendar year), backfill script, CSV/Excel export (decision 0013) |

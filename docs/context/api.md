@@ -1,5 +1,7 @@
 # ShambaManager API
 
+> 2026-12-22: `GET /api/animals/{id}/family` retains lifetime `productivity` and adds `productivity_this_year`, `productivity_year`, and `productivity_as_of`. Each productivity object adds `abortions`, `stillbirths`, and `offspring_died_before_weaning`; `weaning_base` now equals all `live_calves`. Roles/endpoints unchanged. Both period columns and report productivity come from `dam_productivity`; see [full definitions](../FAMILY_PRODUCTIVITY.md).
+
 > **Updated 2026-11-08:** the Herd Tag Registry integration was removed from the application (docs/decisions/0007). Content below was trimmed accordingly; line numbers are from the 2026-10-08 snapshot and have shifted. Treat anything still mentioning the Registry as historical.
 
 
@@ -174,6 +176,15 @@ Birth fields on other routes: `ReproductiveCycleCreate`/`Update` and `Reproducti
 ## Animal family links (2026-11-21)
 Animal responses include nullable `mother_animal_id`, resolved by mother tag, species and current location in a batched lookup. Reproductive history includes `offspring` entries for calves linked by `reproductive_cycles.calf_animal_id`, with animal ID, tag, name, sex, birth date, status, cycle ID/number and calving date. These are derived response fields, not new database columns.
 - Strict abortion close (2026-12-21, `feat/family-tab` commit 025247a): `POST /api/daily-logs`, `POST /api/daily-logs/{id}/events` and `PUT /api/events/{id}` return 422 when an ABORTION names a `mother_tag` (else `animal_tags`) that is not one registered female; the cycle close/undo commits with the event (`routers/daily_logs.py` `_close_abortion`, `services/cycle_outcome.py`). `DELETE /api/events/{id}` undoes the close in the same commit. `GET /api/animals/to-tag` adds `abortion_retag_days` and `pending_abortions[{event_id, log_id, log_date, species, farm, count, abortion_stage, days_since, days_left, is_locked, urgency}]` (untagged daily-log abortions of the last 365 days).
+
+## Death list and record (2026-12-23, decision 0019, `routers/deaths.py`, `services/death_records.py`)
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/deaths` | JWT any role. Filters (lists repeat the key): `year` or `date_from`/`date_to` (death = daily-log date; 422 if both), `farm[]`, `species[]`, `category[]`, `sex`, `age_group[]` (`0-7d`, `8-30d`, `1-3m`, `3-7m`, `7-24m`, `2y+`; month bounds by calendar month), `death_type[]` (+ `UNSPECIFIED` = legacy null), `cause` (case-insensitive exact, logged or confirmed), `cause_id`, `preventable` (yes/no/unknown), `review_status` (unreviewed/reviewed), `treated_by` (contains, `attending_vet`), `tag` (`tag_match`, or `untagged`). `sort` = any row column or `age_days`, `order` asc/desc (blanks last). `page`, `page_size` (default 50, max 200). Returns `{total, total_head, page, page_size, rows}`; one row per linked animal plus an `untagged` row for unlinked head. Row: `key, id (event), animal_id, head, tag, species, category_id, category, sex, age_days, age_label, age_group, farm_id, farm, death_date, logged_date (EAT), logging_delay_days, cause_logged, cause_confirmed, death_type, days_sick (stored, else death - sick_since), treated, treated_by, dam_tag, review_status, preventable, reviewed_by, reviewed_at, review_notes` (review fields are placeholders). |
+| GET | `/api/deaths/export` | JWT any role. Same filters, all rows, `format=csv` (UTF-8 BOM, tags prefixed with a tab) or `xlsx` (tags as text cells). List columns + review fields. |
+| GET | `/api/deaths/{event_id}` | JWT any role. Optional `animal_id` (404 if not linked). `{death, animal, other_animals, dam, health_window, animal_events (animal_notes, last 30 days), group_events (farm_health_events at the farm, species/category in scope, last 30 days), review: null, history}`. 404 when the event is not a death. |
+
+Death writes (all through `services/death_logging.validate_death`, 422 plain text): `POST /api/daily-logs`, `POST /api/daily-logs/{id}/events`, `PUT /api/events/{id}`, `PUT /api/daily-logs/{id}`, `POST /api/animals/{id}/death` (JWT ADMIN/DATA_ENTRY; `{death_date, death_type, last_seen_healthy, sick_since, predator, slaughter_reason, cause_of_death, cause_of_death_id, notes}`), `PUT /api/animals/{id}` with `status=dead` (same fields). Event responses add the five death fields, `logged_at` and `animal_label` (`untagged` for legacy deaths). `/reports/mortality` `by_cause[]` adds `cause_id`.
 
 ## Mortality year (2026-12-21, decision 0016)
 | Method | Path | Auth / behaviour |

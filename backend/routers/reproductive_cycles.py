@@ -8,7 +8,7 @@ from database import get_db
 from fastapi import APIRouter, Depends, HTTPException
 from models import Animal, AnimalSex, BullAssignment, CalvingOutcome, ReproductiveCycle, ReproductiveCycleStatus, User, UserRole
 from schemas import AnimalReproductiveSummary, OffspringEntry, ReproductiveCycleCreate, ReproductiveCycleResponse, ReproductiveCycleUpdate
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from services.common import GESTATION_DAYS, _ANY_ROLE, _CYCLE_LOAD, _require_ani
 from services.births import save_birth, invalid
 from services.reproduction import _sync_cycle_calving_status
 from services.cycle_outcome import cycle_result, is_overdue, today_eat
+from services.dam_productivity import dam_productivity, refresh_dam_summary
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -58,58 +59,6 @@ async def _check_cycle_refs(
             raise HTTPException(status_code=404, detail="Bull assignment not found")
     if calf_animal_id is not None:
         await _require_animal(db, calf_animal_id)
-
-
-async def _recompute_cycle_fields(db: AsyncSession, cycle: ReproductiveCycle) -> None:
-    """calving_interval_days / days_to_service from the previous cycle's actual calving date."""
-    result = await db.execute(
-        select(ReproductiveCycle.actual_calving_date)
-        .where(and_(
-            ReproductiveCycle.animal_id == cycle.animal_id,
-            ReproductiveCycle.cycle_number < cycle.cycle_number,
-            ReproductiveCycle.actual_calving_date.isnot(None),
-        ))
-        .order_by(ReproductiveCycle.cycle_number.desc())
-        .limit(1)
-    )
-    prev = result.scalar_one_or_none()
-    cycle.calving_interval_days = (
-        (cycle.actual_calving_date - prev).days if prev and cycle.actual_calving_date else None
-    )
-    cycle.days_to_service = (cycle.service_date - prev).days if prev and cycle.service_date else None
-
-
-async def _refresh_following_cycles(db: AsyncSession, animal_id: int, after_number: int) -> None:
-    result = await db.execute(
-        select(ReproductiveCycle)
-        .where(and_(ReproductiveCycle.animal_id == animal_id, ReproductiveCycle.cycle_number > after_number))
-        .order_by(ReproductiveCycle.cycle_number)
-    )
-    for later in result.scalars().all():
-        await _recompute_cycle_fields(db, later)
-
-
-async def _sync_lifetime_calvings(animal_id: int, db: AsyncSession) -> None:
-    """Recount animals.lifetime_calvings from reproductive_cycles (abortions excluded).
-
-    Best-effort: never raises; failures are logged as warnings. The UPDATE runs in a
-    savepoint so a failure cannot poison the caller's transaction.
-    """
-    try:
-        async with db.begin_nested():
-            await db.execute(
-                text(
-                    "UPDATE animals SET lifetime_calvings = ("
-                    "SELECT COUNT(*) FROM reproductive_cycles "
-                    "WHERE animal_id = :animal_id "
-                    "AND calving_outcome IN ('LIVE_CALF','STILLBIRTH','ASSISTED_LIVE','ASSISTED_DEAD')"
-                    "), updated_at = CURRENT_TIMESTAMP WHERE id = :animal_id"
-                ),
-                {"animal_id": animal_id},
-            )
-        await db.commit()
-    except Exception as exc:
-        logger.warning("lifetime_calvings sync failed for animal %s: %s", animal_id, exc)
 
 
 @router.get("/reproductive-cycles", response_model=List[ReproductiveCycleResponse])
@@ -171,18 +120,14 @@ async def create_reproductive_cycle(
         await save_birth(db, dam_tag=data.dam_tag or dam.tag_number, species=dam.species,
                          location_id=data.birth_farm_id or dam.location_id, birth_date=cycle.actual_calving_date,
                          offspring=data.offspring, user_id=current_user.id, cycle=cycle)
-    if not cycle.offspring:
-        await _recompute_cycle_fields(db, cycle)
+    if cycle.actual_calving_date and not cycle.offspring:
+        await _sync_cycle_calving_status(db, cycle)
+    await refresh_dam_summary(db, cycle.animal_id)
     try:
         await db.commit()
     except IntegrityError:
         await db.rollback()
         raise HTTPException(status_code=409, detail="Cycle number conflict, please retry")
-    if cycle.actual_calving_date and not cycle.offspring:
-        await _sync_cycle_calving_status(db, cycle)
-        await db.commit()
-    if cycle.calving_outcome is not None and not cycle.offspring:
-        await _sync_lifetime_calvings(cycle.animal_id, db)
     return _cycle_response(await _load_cycle(db, cycle.id))
 
 
@@ -230,15 +175,10 @@ async def update_reproductive_cycle(
         setattr(cycle, key, value)
     if "service_date" in changes and "expected_calving_date" not in changes and cycle.service_date:
         cycle.expected_calving_date = cycle.service_date + timedelta(days=GESTATION_DAYS)
-    if not cycle.offspring and ("service_date" in changes or "actual_calving_date" in changes):
-        await _recompute_cycle_fields(db, cycle)
-        await _refresh_following_cycles(db, cycle.animal_id, cycle.cycle_number)
-    await db.commit()
     if changes.get("actual_calving_date") and not cycle.offspring:
         await _sync_cycle_calving_status(db, cycle)
-        await db.commit()
-    if "calving_outcome" in changes and not cycle.offspring:
-        await _sync_lifetime_calvings(cycle.animal_id, db)
+    await refresh_dam_summary(db, cycle.animal_id)
+    await db.commit()
     return _cycle_response(await _load_cycle(db, cycle_id))
 
 
@@ -251,12 +191,11 @@ async def delete_reproductive_cycle(
     cycle = await _load_cycle(db, cycle_id)
     if cycle.offspring:
         invalid("A cycle with registered offspring cannot be deleted.")
-    animal_id, number = cycle.animal_id, cycle.cycle_number
+    animal_id = cycle.animal_id
     await db.delete(cycle)
     await db.flush()
-    await _refresh_following_cycles(db, animal_id, number)
+    await refresh_dam_summary(db, animal_id)
     await db.commit()
-    await _sync_lifetime_calvings(animal_id, db)
     return {"message": "Reproductive cycle deleted"}
 
 
@@ -273,8 +212,7 @@ async def get_animal_reproductive_history(
         .order_by(ReproductiveCycle.cycle_number)
     )
     cycles = result.scalars().all()
-    calved = [c for c in cycles if c.actual_calving_date and c.calving_outcome != CalvingOutcome.ABORTION]
-    intervals = [c.calving_interval_days for c in calved if c.calving_interval_days is not None]
+    productivity = await dam_productivity(db, animal_id)
     cycle_calves = [(c, r["animal_id"]) for c in cycles for r in (c.offspring or [{"animal_id": c.calf_animal_id}]) if r.get("animal_id")]
     calf_ids = {animal_id for _, animal_id in cycle_calves}
     calves = {}
@@ -299,9 +237,9 @@ async def get_animal_reproductive_history(
         offspring=offspring,
         animal_id=animal.id,
         tag_number=animal.tag_number,
-        total_calvings=len(calved),
-        avg_interval_days=round(sum(intervals) / len(intervals), 1) if intervals else None,
-        last_calving_date=max((c.actual_calving_date for c in calved), default=None),
+        total_calvings=productivity.calvings,
+        avg_interval_days=productivity.avg_interval_days,
+        last_calving_date=productivity.last_calving_date,
         current_status=cycles[-1].status if cycles else None,
         cycles=[_cycle_response(c) for c in cycles],
     )

@@ -381,6 +381,7 @@ const DailyLogDetail = () => {
                         <Badge className={eventConfig?.color}>
                           {eventConfig?.label || event.event_type}
                         </Badge>
+                        {event.event_type === 'death' && event.animal_label === 'untagged' && <Badge variant="outline">untagged</Badge>}
                         <Badge variant="outline" style={{ borderColor: speciesConfig?.color, color: speciesConfig?.color }}>
                           {speciesConfig?.label?.split(' ')[0]}
                         </Badge>
@@ -542,7 +543,14 @@ const DailyLogDetail = () => {
                     )}
                     {et === 'death' && (
                       <>
-                        <DetailRow label="Cause of Death" value={selectedEvent.cause_of_death} />
+                        <DetailRow label="Animal" value={selectedEvent.animal_label || selectedEvent.animal_tags || "untagged"} />
+                        <DetailRow label="How did it die?" value={selectedEvent.death_type} />
+                        <DetailRow label="Last seen healthy" value={selectedEvent.last_seen_healthy} />
+                        <DetailRow label="Sick since" value={selectedEvent.sick_since} />
+                        <DetailRow label="Predator" value={selectedEvent.predator} />
+                        <DetailRow label="Slaughter reason" value={selectedEvent.slaughter_reason} />
+                        <DetailRow label="Logged at" value={selectedEvent.logged_at} />
+                        <DetailRow label="Logged cause" value={selectedEvent.cause_of_death} />
                         <DetailRow label="Disease" value={selectedEvent.disease_name} />
                         <DetailRow label="Days Sick" value={selectedEvent.days_sick?.toString()} />
                         <DetailRow label="Attending Vet" value={selectedEvent.attending_vet} />

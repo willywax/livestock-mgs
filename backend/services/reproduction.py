@@ -26,12 +26,13 @@ async def _apply_reproductive_status(db, animal_id, event):
             animal.months_pregnant = None
     elif event.event_type == ReproductiveEventType.CALVING:
         animal.reproductive_status = "open"
-        animal.last_calving_date = event.event_date
         animal.months_pregnant = None
         animal.services_without_conception = 0
     elif event.event_type == ReproductiveEventType.ABORTION:
         animal.reproductive_status = "open"
         animal.months_pregnant = None
+    from services.dam_productivity import refresh_dam_summary
+    await refresh_dam_summary(db, animal_id)
     await db.flush()
 
 

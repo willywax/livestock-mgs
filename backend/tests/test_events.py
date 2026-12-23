@@ -28,7 +28,9 @@ async def test_create_birth_event_increases_stock(client, db_session):
 
 async def test_create_death_event_decreases_stock(client, db_session):
     log, koo = await _setup(db_session)
-    r = await post_event(client, log, event_type="death", species="cattle", category_id=koo, count=2)
+    for tag in ("D1", "D2"):
+        await _mk_animal(client, tag, koo)
+    r = await post_event(client, log, event_type="death", death_type="ACCIDENT", species="cattle", category_id=koo, count=2, animal_tags="D1, D2")
     assert r.status_code == 200
     assert await api_stock(client, FARM_ID, koo) == 48
 
@@ -44,7 +46,9 @@ async def test_edit_event_adjusts_stock_correctly(client, db_session):
 
 async def test_delete_event_reverses_stock(client, db_session):
     log, koo = await _setup(db_session)
-    ev = (await post_event(client, log, event_type="death", species="cattle", category_id=koo, count=4)).json()
+    for tag in ("D1", "D2", "D3", "D4"):
+        await _mk_animal(client, tag, koo)
+    ev = (await post_event(client, log, event_type="death", death_type="ACCIDENT", species="cattle", category_id=koo, count=4, animal_tags="D1, D2, D3, D4")).json()
     assert await api_stock(client, FARM_ID, koo) == 46
     r = await client.delete(f"/api/events/{ev['id']}", headers=auth("admin"))
     assert r.status_code == 200
@@ -107,7 +111,7 @@ async def _animal(client, animal_id):
 async def test_death_event_marks_animal_dead(client, db_session):
     log, koo = await _setup(db_session)
     aid = await _mk_animal(client, "T-100", koo)
-    r = await post_event(client, log, event_type="death", species="cattle", category_id=koo,
+    r = await post_event(client, log, event_type="death", death_type="ACCIDENT", species="cattle", category_id=koo,
                          count=1, animal_tags="T-100")
     assert r.status_code == 200
     assert (await _animal(client, aid))["status"] == "dead"
@@ -156,7 +160,7 @@ async def test_birth_event_creates_offspring(client, db_session):
 async def test_delete_death_event_restores_animal(client, db_session):
     log, koo = await _setup(db_session)
     aid = await _mk_animal(client, "T-300", koo)
-    ev = (await post_event(client, log, event_type="death", species="cattle", category_id=koo,
+    ev = (await post_event(client, log, event_type="death", death_type="ACCIDENT", species="cattle", category_id=koo,
                            count=1, animal_tags="T-300")).json()
     assert (await _animal(client, aid))["status"] == "dead"
     r = await client.delete(f"/api/events/{ev['id']}", headers=auth("admin"))
@@ -182,7 +186,7 @@ async def test_edit_event_tags_reverses_old_and_applies_new(client, db_session):
     log, koo = await _setup(db_session)
     a1 = await _mk_animal(client, "T-501", koo)
     a2 = await _mk_animal(client, "T-502", koo)
-    ev = (await post_event(client, log, event_type="death", species="cattle", category_id=koo,
+    ev = (await post_event(client, log, event_type="death", death_type="ACCIDENT", species="cattle", category_id=koo,
                            count=1, animal_tags="T-501")).json()
     r = await client.put(f"/api/events/{ev['id']}", json={"animal_tags": "T-502"}, headers=auth("admin"))
     assert r.status_code == 200
@@ -194,7 +198,7 @@ async def test_edit_event_tags_reverses_old_and_applies_new(client, db_session):
 async def test_bought_event_does_not_reactivate_dead_animal(client, db_session):
     log, koo = await _setup(db_session)
     aid = await _mk_animal(client, "T-600", koo)
-    await post_event(client, log, event_type="death", species="cattle", category_id=koo,
+    await post_event(client, log, event_type="death", death_type="ACCIDENT", species="cattle", category_id=koo,
                      count=1, animal_tags="T-600")
     r = await post_event(client, log, event_type="bought", species="cattle", category_id=koo,
                          count=1, animal_tags="T-600")
@@ -203,13 +207,13 @@ async def test_bought_event_does_not_reactivate_dead_animal(client, db_session):
     assert any("not reactivated" in w for w in r.json()["sync_warnings"])
 
 
-async def test_unknown_tag_on_death_warns_but_saves_stock(client, db_session):
+async def test_unknown_tag_on_death_rejects_without_changing_stock(client, db_session):
     log, koo = await _setup(db_session)
-    r = await post_event(client, log, event_type="death", species="cattle", category_id=koo,
+    r = await post_event(client, log, event_type="death", death_type="ACCIDENT", species="cattle", category_id=koo,
                          count=1, animal_tags="NOPE-1")
-    assert r.status_code == 200
-    assert any("NOPE-1" in w for w in r.json()["sync_warnings"])
-    assert await api_stock(client, FARM_ID, koo) == 49
+    assert r.status_code == 422
+    assert "NOPE-1" in r.json()["detail"]
+    assert await api_stock(client, FARM_ID, koo) == 50
 
 
 async def test_reconciliation_counts_registered_vs_stock(client, db_session):
@@ -260,28 +264,29 @@ async def test_edit_animal_location_writes_history_only_when_changed(client, db_
 async def test_create_daily_log_syncs_register_per_event(client, db_session):
     koo = await category_id(db_session, CATTLE)
     aid = await _mk_animal(client, "T-1000", koo)
+    await _mk_animal(client, "T-1001", koo)
     r = await client.post("/api/daily-logs", headers=auth("data_entry"), json={
         "location_id": FARM_ID, "log_date": "2024-02-02", "has_events": True,
         "events": [
-            {"event_type": "death", "species": "cattle", "category_id": koo, "count": 1,
+            {"event_type": "death", "death_type": "ACCIDENT", "species": "cattle", "category_id": koo, "count": 1,
              "animal_tags": "T-1000"},
             {"event_type": "bought", "species": "cattle", "category_id": koo, "count": 1,
              "animal_tags": "NEW-LOG-1"},
-            {"event_type": "death", "species": "cattle", "category_id": koo, "count": 1,
-             "animal_tags": "NOPE-2"},
+            {"event_type": "death", "death_type": "ACCIDENT", "species": "cattle", "category_id": koo, "count": 1,
+             "animal_tags": "T-1001"},
         ],
     })
     assert r.status_code == 200, r.text
     evs = r.json()["events"]
     assert evs[0]["sync_warnings"] is None and evs[1]["sync_warnings"] is None
-    assert any("NOPE-2" in w for w in evs[2]["sync_warnings"])
+    assert evs[2]["sync_warnings"] is None
     assert (await _animal(client, aid))["status"] == "dead"
     found = (await client.get("/api/animals?search=NEW-LOG-1", headers=auth("admin"))).json()
     assert len(found) == 1 and found[0]["status"] == "active"
     assert await api_stock(client, FARM_ID, koo) == 49  # 50 - 2 deaths + 1 bought
 
 
-async def test_register_sync_failure_never_breaks_daily_log_save(client, db_session, monkeypatch):
+async def test_productivity_sync_failure_rolls_back_daily_log_save(client, db_session, monkeypatch):
     from services import animal_sync
 
     async def boom(*a, **k):
@@ -289,18 +294,18 @@ async def test_register_sync_failure_never_breaks_daily_log_save(client, db_sess
 
     monkeypatch.setattr(animal_sync, "_find_animal", boom)
     koo = await category_id(db_session, CATTLE)
-    r = await client.post("/api/daily-logs", headers=auth("admin"), json={
-        "location_id": FARM_ID, "log_date": "2024-03-03", "has_events": True,
-        "events": [
-            {"event_type": "death", "species": "cattle", "category_id": koo, "count": 1, "animal_tags": "A-1"},
-            {"event_type": "death", "species": "cattle", "category_id": koo, "count": 1, "animal_tags": "A-2"},
-        ],
-    })
-    assert r.status_code == 200, r.text
-    evs = r.json()["events"]
-    assert len(evs) == 2
-    assert all(e["sync_warnings"] and "register could not be updated" in e["sync_warnings"][0] for e in evs)
-    assert await api_stock(client, FARM_ID, koo) == 48  # stock committed regardless
+    for tag in ("A-1", "A-2"):
+        await _mk_animal(client, tag, koo)
+    with pytest.raises(RuntimeError, match="register exploded"):
+        await client.post("/api/daily-logs", headers=auth("admin"), json={
+            "location_id": FARM_ID, "log_date": "2024-03-03", "has_events": True,
+            "events": [
+                {"event_type": "death", "death_type": "ACCIDENT", "species": "cattle", "category_id": koo, "count": 1, "animal_tags": "A-1"},
+                {"event_type": "death", "death_type": "ACCIDENT", "species": "cattle", "category_id": koo, "count": 1, "animal_tags": "A-2"},
+            ],
+        })
+    await db_session.rollback()
+    assert await api_stock(client, FARM_ID, koo) == 50
 
 
 # ---- temp tags ----------------------------------------------------------------
@@ -434,8 +439,10 @@ async def test_edit_event_type_change_clears_old_fields_and_fixes_stock(client, 
     ev = (await post_event(client, log, event_type="sold", species="cattle", category_id=koo, count=2,
                            buyer_name="Asha", sale_price=100)).json()
     assert await api_stock(client, FARM_ID, koo) == 48
+    for tag in ("D1", "D2"):
+        await _mk_animal(client, tag, koo)
     r = await client.put(f"/api/events/{ev['id']}",
-                         json={"event_type": "death", "cause_of_death": "Disease", "days_sick": 3},
+                         json={"event_type": "death", "death_type": "ACCIDENT", "cause_of_death": "Disease", "days_sick": 3, "animal_tags": "D1, D2"},
                          headers=auth("admin"))
     assert r.status_code == 200, r.text
     body = r.json()

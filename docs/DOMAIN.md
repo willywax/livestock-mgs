@@ -1,4 +1,6 @@
 # Domain rules and glossary
+
+> 2026-12-22 (decision 0018): [Family productivity](FAMILY_PRODUCTIVITY.md) supersedes older rules below. Calvings are CALVED cycles (twins once); registered calves follow `dam_id`. Weaned percentage divides calves known alive at seven calendar months by all live-born calves. Abortions, stillbirths and pre-weaning deaths are separate. This-year figures use birth cohorts for live/weaned, result dates for cycles and event dates for sales/deaths. Stored dam dates never supply interval baselines.
 Counts-based livestock inventory for a Tanzanian ranch: species cattle, sheep, goat; several farm locations; categories shown in Swahili. Sources: `memory/PRD.md` (historical, validate), `backend/seed_data.py`, `backend/models/`. Fuller glossary: [context/glossary.md](context/glossary.md).
 
 ## Rules
@@ -73,6 +75,13 @@ The board covers active registered females, with overlapping categories rather t
 - Weaned = a registered live calf that was still alive (active or transferred) at 7 months, or that left the herd (sold, given away, died, missing) at 7 months or older. Calves under 7 months are not in the base. Weaned % = weaned ÷ base.
 - Offspring sales = live offspring with status sold by a SOLD event (gifts out excluded); price per head from the sale detail.
 - Set dam (admin): same species, female, not the animal itself or a descendant, and at least one gestation older (cattle 283 days, sheep/goats 150); unknown birth dates are allowed and logged as unchecked. Every Set dam is logged in `animal_dam_changes`.
+
+## Death logging and records (decision 0019)
+- Every death names its animal: the tag (or EID/alias) must resolve to one ACTIVE animal at the log's farm and species, with the event's category. Count-only deaths are rejected for every species. Old ones stay and show as "untagged".
+- "How did it die?" is required: SUDDEN needs last seen healthy, ILLNESS needs sick since, SLAUGHTER needs a reason, PREDATOR may name the predator, ACCIDENT and BIRTH_RELATED need nothing more. These dates and the death date cannot be in the future. The death date is the daily-log date. `logged_at` is when it was entered, and logging delay = EAT date of `logged_at` minus death date.
+- The existing structured/free-text cause is the "logged cause". A "confirmed cause" will come from a review that does not exist yet.
+- Age groups at death: 0-7 days, 8-30 days, 31 days to 3 months, 3-7 months, 7-24 months, 2 years and over (calendar months from birth date; unknown birth date = no group).
+- Drill-down contract: the death list's `total_head` for the same filters equals the dashboard number.
 
 ## Mortality (decisions 0016-0017)
 - Year = calendar year (see above).

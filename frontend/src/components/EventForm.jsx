@@ -1,3 +1,4 @@
+import DeathFields, { DEATH_FIELDS, deathPayload, deathError } from './DeathFields';
 import BirthOffspringRows, { birthRows, blankOffspring, offspringError } from './BirthOffspringRows';
 import React from 'react';
 import { Button } from './ui/button';
@@ -230,8 +231,9 @@ export function EventFormItem({ event, index, categories, locations, diseases, l
       {/* Death-specific fields */}
       {eventType === 'death' && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-3 bg-red-50 rounded-lg">
+          <DeathFields value={event} onChange={(patch) => onPatch(index, patch)} deathDate={logDate} name={`death-type-${index}`} />
           <div className="space-y-2">
-            <Label>Cause of Death</Label>
+            <Label>Logged cause</Label>
             <Select
               value={selectedCause ? String(selectedCause.id) : ''}
               onValueChange={(v) => {
@@ -538,6 +540,7 @@ export function blankEvent() {
     notes: '',
     is_stock_event: true,
     animal_tags: '',
+    ...Object.fromEntries(DEATH_FIELDS.map((key) => [key, ''])),
     cause_of_death_id: '',
     cause_of_death: '',
     disease_id: '',
@@ -572,7 +575,7 @@ export function applyEventChange(event, field, value) {
   if (field === 'event_type') {
     next.is_stock_event = !['abortion', 'pd_test', 'service'].includes(value);
     const fieldsByType = {
-      death: ['cause_of_death_id', 'cause_of_death', 'disease_id', 'days_sick', 'attending_vet'],
+      death: [...DEATH_FIELDS, 'cause_of_death_id', 'cause_of_death', 'disease_id', 'days_sick', 'attending_vet'],
       birth: ['mother_tag', 'offspring_tags'],
       sold: ['buyer_name', 'buyer_phone', 'buyer_address', 'sale_price'],
       gift_in: ['gift_party_name', 'gift_party_phone', 'gift_reason'],
@@ -619,6 +622,7 @@ export function eventFromApi(e) {
   }
   return {
     ...blankEvent(),
+    ...deathPayload(e),
     event_type: e.event_type,
     species: e.species,
     category_id: str(e.category_id),
@@ -653,6 +657,7 @@ export function eventFromApi(e) {
 
 // Returns an error message, or null when the event is valid.
 export function validateEvent(event) {
+  if (event.event_type === 'death' && deathError(event)) return deathError(event);
   if (event.event_type === 'pd_test') {
     if (!['pregnant', 'open'].includes(event.pd_result)) return 'Select a PD result';
     const months = Number(event.months_pregnant);
@@ -689,6 +694,7 @@ export function eventToCreatePayload(e) {
     notes: e.notes || null,
     is_stock_event: e.is_stock_event,
     animal_tags: e.animal_tags || null,
+    ...deathPayload(e),
     cause_of_death_id: toInt(e.cause_of_death_id),
     cause_of_death: e.cause_of_death || null,
     disease_id: toInt(e.disease_id),
@@ -728,6 +734,7 @@ export function eventToUpdatePayload(e) {
     payload.pd_result = e.pd_result;
     payload.months_pregnant = e.pd_result === 'pregnant' && e.months_pregnant !== '' ? Number(e.months_pregnant) : null;
   } else if (type === 'death') {
+    Object.assign(payload, deathPayload(e));
     payload.cause_of_death_id = toInt(e.cause_of_death_id);
     payload.cause_of_death = e.cause_of_death || '';
     payload.attending_vet = e.attending_vet || '';

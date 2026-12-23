@@ -277,3 +277,12 @@ export const getReproductionAnalyticsForSpecies = (locationId, period, species) 
 
 export const createBirth = (data) => api.post('/births', data);
 export const getToTag = () => api.get('/animals/to-tag');
+
+// Structured death logging from the animal register.
+export const recordAnimalDeath = (id, data) => api.post(`/animals/${id}/death`, data);
+
+// Death list / record / export. `search` is a query string built by lib/deathLinks.js
+// (repeated keys such as farm=1&farm=2, which FastAPI reads as lists).
+export const getDeaths = (search) => api.get(`/deaths?${search}`);
+export const getDeath = (id, animalId) => api.get(`/deaths/${id}`, { params: animalId ? { animal_id: animalId } : {} });
+export const exportDeaths = (search, format) => api.get(`/deaths/export?${search}${search ? '&' : ''}format=${format}`, { responseType: 'blob' });

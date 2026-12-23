@@ -84,6 +84,11 @@ async def test_recent_events_latest_event_and_no_duplicate_animals(client, db_se
     current = await animal(db_session, 'CURRENT', last_calving_date=today() - timedelta(days=30))
     old = await animal(db_session, 'OLD', last_calving_date=today() - timedelta(days=31))
     future = await animal(db_session, 'FUTURE', last_calving_date=today() + timedelta(days=1))
+    from models import ReproductiveCycle, ReproductiveCycleStatus
+    for dam in (current, old, future):
+        db_session.add(ReproductiveCycle(animal_id=dam.id, cycle_number=1,
+                                         status=ReproductiveCycleStatus.CALVED, actual_calving_date=dam.last_calving_date))
+    await db_session.commit()
     for aid, offset in [(current.id, -30), (current.id, -2), (old.id, -31), (future.id, 1)]:
         db_session.add(ReproductiveEvent(animal_id=aid, event_type=ReproductiveEventType.ABORTION,
                                          event_date=today() + timedelta(days=offset)))

@@ -7,7 +7,8 @@ from typing import List
 from auth import require_roles
 from database import get_db
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from models import Animal, AnimalIdentifier, AnimalIdentifierType, Location, SpeciesType, User, UserRole
+from models import (Animal, AnimalIdentifier, AnimalIdentifierType, AnimalSex, Location, ReproductiveCycle,
+                    ReproductiveCycleStatus, SpeciesType, User, UserRole)
 from schemas import AnimalIdentifierCreate, AnimalIdentifierImportResult, AnimalIdentifierResponse, AnimalIdentifierUpdate
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -92,8 +93,19 @@ async def import_animal_identifiers(
                     continue
             pregnancy = row.get("pregnancy", "").lower()
             repro = {}
-            if calving:
-                repro["last_calving_date"] = calving
+            if calving and animal.sex == AnimalSex.FEMALE:
+                # Preserve the imported observation as evidence, rather than a second cache writer.
+                from services.cycle_outcome import CALVED, cycle_result
+                await db.execute(select(Animal.id).where(Animal.id == animal.id).with_for_update())
+                same_day = (await db.scalars(select(ReproductiveCycle).where(
+                    ReproductiveCycle.animal_id == animal.id,
+                    ReproductiveCycle.actual_calving_date == calving))).all()
+                if not any(cycle_result(cycle) == CALVED for cycle in same_day):
+                    number = await db.scalar(select(func.max(ReproductiveCycle.cycle_number)).where(
+                        ReproductiveCycle.animal_id == animal.id))
+                    db.add(ReproductiveCycle(animal_id=animal.id, cycle_number=(number or 0) + 1,
+                                              actual_calving_date=calving, status=ReproductiveCycleStatus.CALVED,
+                                              source='IMPORT_LAST_CALVING', created_by=current_user.id))
             if pregnancy == "yes":
                 repro["reproductive_status"] = "pregnant"
                 try:
@@ -109,6 +121,10 @@ async def import_animal_identifiers(
                 if getattr(animal, field) != new_value:
                     setattr(animal, field, new_value)
                     changed = True
+            from services.dam_productivity import refresh_related_dams
+            before_summary = animal.last_calving_date
+            await refresh_related_dams(db, [animal])
+            changed |= before_summary != animal.last_calving_date
             if changed:
                 result.repro_fields_updated += 1
             for kind, value in values:
@@ -154,7 +170,9 @@ async def _load_identifier(db: AsyncSession, animal_id: int, identifier_id: int)
 
 
 async def _save_identifier(db: AsyncSession, identifier: AnimalIdentifier):
+    from services.dam_productivity import refresh_related_dams
     try:
+        await refresh_related_dams(db, [await _require_animal(db, identifier.animal_id)])
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -211,5 +229,7 @@ async def delete_animal_identifier(
 ):
     identifier = await _load_identifier(db, animal_id, identifier_id)
     await db.delete(identifier)
+    from services.dam_productivity import refresh_related_dams
+    await refresh_related_dams(db, [await _require_animal(db, animal_id)])
     await db.commit()
     return {"message": "Identifier deleted"}

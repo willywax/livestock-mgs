@@ -98,4 +98,6 @@ async def backfill_abortions(db) -> dict:
         log_change(db, cycle.id, dam.id, before, snapshot(cycle), user_id=user_id, source=BACKFILL,
                    source_ref=ref, note="Past abortion applied to cycles (scripts/backfill_abortions.py)")
         await db.flush()
+        from services.dam_productivity import refresh_dam_summary
+        await refresh_dam_summary(db, dam.id)
     return dict(stats, skipped_reasons=dict(reasons))

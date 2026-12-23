@@ -109,7 +109,7 @@ async def test_stillbirth_alone_and_interval(client, db_session):
     body = payload(); body['offspring'] = [dict(outcome='STILLBIRTH', sex='male')]
     result = await post(client, body)
     assert result.status_code == 200, result.text
-    assert result.json()['calving_interval_days'] == 365
+    assert result.json()['calving_interval_days'] is None  # ignore unverified stored baseline
     assert await db_session.scalar(select(func.count(Animal.id))) == 1
     await db_session.refresh(mother)
     assert mother.lifetime_calvings == 1 and mother.last_calving_date == date(2026, 11, 1)

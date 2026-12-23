@@ -7,6 +7,7 @@ from sqlalchemy import select
 from conftest import FARM_ID, auth, category_id, make_daily_log, make_location
 from models import DeathCause, Event, EventType, OpeningBalance, SpeciesType
 from services.seed import _seed_death_causes
+from test_events import _mk_animal
 
 pytestmark = pytest.mark.asyncio
 
@@ -79,28 +80,31 @@ async def test_event_roundtrip_validation_and_clear(client, db_session):
     cid = await cause(client)
     log = await make_daily_log(db_session, FARM_ID, date(2026, 2, 1))
     category = await category_id(db_session, SpeciesType.CATTLE)
-    body = dict(event_type='death', species='cattle', category_id=category, count=2, cause_of_death_id=cid)
+    for tag in ('D1', 'D2'):
+        await _mk_animal(client, tag, category)
+    body = dict(event_type='death', death_type='ACCIDENT', animal_tags='D1, D2', species='cattle', category_id=category, count=2, cause_of_death_id=cid)
     response = await client.post(f'/api/daily-logs/{log}/events', headers=auth('admin'), json=body)
     assert response.status_code == 200 and response.json()['cause_of_death_id'] == cid
     eid = response.json()['id']
     detail = await client.get(f'/api/daily-logs/{log}', headers=auth('viewer'))
     assert detail.json()['events'][0]['cause_of_death_id'] == cid
     response = await client.put(f'/api/events/{eid}', headers=auth('admin'), json={'cause_of_death_id': 99999})
-    assert response.status_code == 404
+    assert response.status_code == 422
     response = await client.put(f'/api/events/{eid}', headers=auth('admin'), json={'cause_of_death_id': None})
     assert response.status_code == 200 and response.json()['cause_of_death_id'] is None
     response = await client.post(f'/api/daily-logs/{log}/events', headers=auth('admin'), json={**body, 'event_type': 'birth'})
     assert response.status_code == 400
     await client.delete(f'/api/death-causes/{cid}', headers=auth('admin'))
-    assert (await client.post(f'/api/daily-logs/{log}/events', headers=auth('admin'), json=body)).status_code == 400
+    assert (await client.post(f'/api/daily-logs/{log}/events', headers=auth('admin'), json=body)).status_code == 422
 
 
 async def test_daily_log_creation_carries_cause(client, db_session):
     cid = await cause(client)
     category = await category_id(db_session, SpeciesType.CATTLE)
+    await _mk_animal(client, 'D1', category)
     response = await client.post('/api/daily-logs', headers=auth('admin'), json={
         'location_id': FARM_ID, 'log_date': '2026-03-01', 'events': [
-            {'event_type': 'death', 'species': 'cattle', 'category_id': category, 'count': 1, 'cause_of_death_id': cid},
+            {'event_type': 'death', 'death_type': 'ACCIDENT', 'animal_tags': 'D1', 'species': 'cattle', 'category_id': category, 'count': 1, 'cause_of_death_id': cid},
         ],
     })
     assert response.status_code == 200, response.text
@@ -119,7 +123,9 @@ async def test_analytics_stock_causes_alerts_and_filters(client, db_session):
     row = result['by_species'][0]
     assert row['avg_stock'] == 47.5 and row['mortality_rate_pct'] == 10.53 and row['is_alert']
     assert result['summary']['total_deaths'] == 5
-    assert result['by_cause'] == [{'cause_name': 'Disease', 'count': 4, 'pct_of_total': 80.0}]
+    assert [{k: v for k, v in row.items() if k != 'cause_id'} for row in result['by_cause']] == [
+        {'cause_name': 'Disease', 'count': 4, 'pct_of_total': 80.0}]
+    assert all(isinstance(row['cause_id'], int) for row in result['by_cause'])  # drill-down key (0019)
     assert len(result['flagged']) == 1 and len(result['by_month']) == 12
     assert result['by_month'][1]['by_species']['cattle'] == 4
     assert result['by_month'][0]['deaths'] == 0

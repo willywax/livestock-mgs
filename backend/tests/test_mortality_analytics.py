@@ -248,7 +248,9 @@ async def test_create_delete_and_moved_log_set_stale(client, db_session):
     assert await stale_years(db_session) == [2025]  # a new 2024 log changes the 2025 head's inputs
     await rebuild(client, 2025)
 
-    created = (await post_event(client, old_log, event_type="death", species="cattle", category_id=c["Koo"], count=1)).json()
+    from test_events import _mk_animal
+    await _mk_animal(client, "D1", c["Koo"])
+    created = (await post_event(client, old_log, event_type="death", death_type="ACCIDENT", animal_tags="D1", species="cattle", category_id=c["Koo"], count=1)).json()
     assert await stale_years(db_session) == [2025]
     await rebuild(client, 2025)
     assert (await client.delete(f"/api/events/{created['id']}", headers=auth("admin"))).status_code == 200

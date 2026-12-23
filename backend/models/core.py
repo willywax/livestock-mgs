@@ -1,7 +1,7 @@
 """Users, locations, categories, daily logs, events and stock levels."""
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, JSON, Enum as SQLEnum, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, JSON, Enum as SQLEnum, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 
 from database import Base
@@ -127,7 +127,13 @@ class Event(Base):
     pd_result = Column(String(20), nullable=True)
     months_pregnant = Column(Integer, nullable=True)
     
-    # Death-specific fields
+    # Death-specific fields (nullable for historical records).
+    death_type = Column(String(20), nullable=True)
+    last_seen_healthy = Column(Date, nullable=True)
+    sick_since = Column(Date, nullable=True)
+    predator = Column(Text, nullable=True)
+    slaughter_reason = Column(Text, nullable=True)
+    logged_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
     cause_of_death_id = Column(Integer, ForeignKey("death_causes.id"), nullable=True)
     cause_of_death = Column(String(255), nullable=True)  # "disease", "accident", "predator", etc.
     disease_id = Column(Integer, ForeignKey("diseases.id"), nullable=True)  # If cause is disease

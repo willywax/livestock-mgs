@@ -189,6 +189,8 @@ async def close_aborted(db, dam, day: date, stage, *, user_id, source, source_re
         rc.animal_id == dam.id, rc.actual_calving_date == day,
         or_(rc.status == ReproductiveCycleStatus.ABORTED, rc.calving_outcome == CalvingOutcome.ABORTION)))
     if existing is not None:
+        from services.dam_productivity import refresh_dam_summary
+        await refresh_dam_summary(db, dam.id)
         return existing
     cycle = await find_open_cycle(db, dam.id, day)
     before = snapshot(cycle) if cycle is not None else None
@@ -198,6 +200,8 @@ async def close_aborted(db, dam, day: date, stage, *, user_id, source, source_re
     await db.flush()
     log_change(db, cycle.id, dam.id, before, snapshot(cycle), user_id=user_id, source=source,
                source_ref=source_ref, note=note)
+    from services.dam_productivity import refresh_dam_summary
+    await refresh_dam_summary(db, dam.id)
     return cycle
 
 
@@ -228,6 +232,9 @@ async def revert_source(db, source_ref: str, *, user_id) -> List[int]:
                    source_ref=source_ref, note="Source record changed or deleted")
         affected.append(row.animal_id)
     await db.flush()
+    from services.dam_productivity import refresh_dam_summary
+    for dam_id in sorted(set(affected)):
+        await refresh_dam_summary(db, dam_id)
     return affected
 
 
@@ -298,7 +305,6 @@ async def _find_calf(db, calf_tag: str, species):
 
 async def _calve(db, cycle, dam, day, outcome, calf_tag, calf_temp, calf_sex, user_id):
     from services.births import save_birth
-    from services.calving import recompute_dams
     from services.reproduction import _sync_cycle_calving_status
     from services.transitions import _maybe_first_calving_transition
 
@@ -339,10 +345,7 @@ async def _calve(db, cycle, dam, day, outcome, calf_tag, calf_temp, calf_sex, us
     cycle.birth_farm_id = cycle.birth_farm_id or dam.location_id
     cycle.closed_result = None
     await db.flush()
-    await recompute_dams(db, [dam.id])
-    last = dam.last_calving_date
     await _sync_cycle_calving_status(db, cycle)
-    dam.last_calving_date = last
     await _maybe_first_calving_transition(db, dam.id, user_id)
 
 
@@ -381,6 +384,8 @@ async def apply_result(db, cycle, *, result, day=None, outcome=None, stage=None,
     log_change(db, cycle.id, dam.id, before, snapshot(cycle), user_id=user_id, source=source,
                source_ref=source_ref, note=note)
     await db.flush()
+    from services.dam_productivity import refresh_dam_summary
+    await refresh_dam_summary(db, dam.id)
     return cycle
 
 

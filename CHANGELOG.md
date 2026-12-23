@@ -1,4 +1,16 @@
 # Changelog
+
+## feat/death-logging (2026-12-23)
+- One death validator for every write path (`services/death_logging.py`): tag via `tag_match`, alive, same farm/species/category, `death_type` with per-type fields, no future dates; plain 422s. Count-only untagged deaths are rejected for all species (decision 0019).
+- Additive `events` columns `death_type`, `last_seen_healthy`, `sick_since`, `predator`, `slaughter_reason`, `logged_at` (`migrations/add_death_logging.sql`; backfill from `created_at`). "How did it die?" radio in the daily-log form and a Record death dialog on the animal page. Legacy deaths are labelled `untagged`.
+- `GET /api/deaths` (filtered, sorted, 50/200 pages), `GET /api/deaths/{id}`, `GET /api/deaths/export?format=csv|xlsx`; Death records and Death record pages. Every mortality-dashboard number links to the matching list. `by_cause[].cause_id` added to `/reports/mortality`.
+- Read-only `python -m scripts.diagnose_deaths` lists the write paths and counts deaths with no linked animal.
+
+- Centralize live dam productivity for Family and reproduction reports; count CALVED cycles once, authoritative dam_id offspring, stillbirths, abortions, sales and pre-weaning deaths. Weaned percentage uses all live-born calves.
+- Add This year / Lifetime Family columns, live date-derived intervals, and shared transactional cache refreshes across birth/result/backfill/dam/exit/retag paths (decision 0018).
+- Add idempotent `scripts.recompute_dam_summaries --dry-run` with changed counts; preserve new imported calving-date observations as cycles. No schema migration.
+- Add regression coverage for immediate figures, period boundaries, stale caches, stock rollback and repair idempotency. Full audit: `docs/FAMILY_PRODUCTIVITY.md`.
+
 One entry per merged branch, newest first. Dates are commit dates (EAT). Deployment state of each entry is Unverified unless stated. Details: docs/DOMAIN.md, docs/context/api.md, docs/KNOWN_ISSUES.md.
 
 ## 2026-12-21 · `docs/dec-2026`

@@ -33,9 +33,8 @@ async def _repro_metrics(db: AsyncSession, start: date, end: date, location_id: 
                          species: Optional[SpeciesType] = None) -> dict:
     """Reproduction metrics for a date range (and optionally one location, by the animal's current location).
 
-    Reproduction is recorded in several places, so the metrics combine them: daily-log BIRTH events
-    (offspring count) and PD_TEST events (tested count by result) plus reproductive_cycles, with a
-    cycle calving/PD skipped when a linked daily-log event already covers the same animal and date.
+    Calving counts and intervals use the shared live dam-productivity projection. PD metrics
+    combine daily-log tested counts and cycles, excluding duplicate linked observations.
     Pregnant/open counts use animals.reproductive_status (cycles only fill in animals still 'unknown').
     `species` optionally limits everything to one species.
 
@@ -94,22 +93,18 @@ async def _repro_metrics(db: AsyncSession, start: date, end: date, location_id: 
             .where(EventAnimalLink.is_active.is_(True), EventAnimalLink.role.in_(roles)))
         return {(animal_id, log_date) for animal_id, log_date in rows.all()}
 
-    log_births = int((await db.execute(
-        log_events(func.coalesce(func.sum(Event.count), 0), event_type=EventType.BIRTH))).scalar() or 0)
     pd_counts = {result: int(total or 0) for result, total in (await db.execute(
         log_events(Event.pd_result, func.sum(Event.count), event_type=EventType.PD_TEST)
         .where(Event.pd_result.in_(("pregnant", "open"))).group_by(Event.pd_result))).all()}
-    birth_dates = await linked_animal_dates(EventType.BIRTH, ("mother", "subject"))
     pd_dates = await linked_animal_dates(EventType.PD_TEST, ("subject",))
 
     def in_range(d: Optional[date]) -> bool:
         return d is not None and start <= d <= end
 
-    calved = [c for c in cycles if in_range(c.actual_calving_date)]
-    cycle_live = sum(1 for c in calved
-                     if c.calving_outcome in (CalvingOutcome.LIVE_CALF, CalvingOutcome.ASSISTED_LIVE)
-                     and (c.animal_id, c.actual_calving_date) not in birth_dates)
-    live = log_births + cycle_live
+    from services.calving import load_calvings
+    calved = [r for r in await load_calvings(db, species) if in_range(r['calved_date'])
+              and (not location_id or r['farm_id'] == location_id)]
+    live = sum(r['live'] for r in calved)
     pd_done = [c for c in cycles if c.pd_result is not None and in_range(c.pd_check_date)
                and (c.animal_id, c.pd_check_date) not in pd_dates]
     pd_total = len(pd_done) + sum(pd_counts.values())
@@ -118,7 +113,7 @@ async def _repro_metrics(db: AsyncSession, start: date, end: date, location_id: 
                  and in_range(c.actual_calving_date or c.pd_check_date or c.service_date)]
     aborted = sum(1 for c in confirmed
                   if c.status == ReproductiveCycleStatus.ABORTED or c.calving_outcome == CalvingOutcome.ABORTION)
-    intervals = [c.calving_interval_days for c in calved if c.calving_interval_days is not None]
+    intervals = [r['interval'] for r in calved if r['interval'] is not None]
 
     animal_query = select(Animal.id, Animal.category_id, Animal.reproductive_status).where(
         and_(Animal.status == AnimalStatus.ACTIVE, Animal.sex == AnimalSex.FEMALE))

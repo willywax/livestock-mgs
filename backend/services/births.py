@@ -125,7 +125,6 @@ async def save_birth(db, *, dam_tag, species, location_id, birth_date, offspring
         invalid('A birth already exists for this dam and date. Add twins to that birth.')
     if cycle.birth_event_id and cycle.actual_calving_date != birth_date:
         invalid('Change the date through the original daily-log birth record.')
-    baseline_date = dam.last_calving_date
     location = await db.get(Location, location_id)
     if not location:
         invalid('Birth farm does not exist.')
@@ -164,20 +163,10 @@ async def save_birth(db, *, dam_tag, species, location_id, birth_date, offspring
     cycle.calf_animal_id = live[0]['animal_id'] if live else None
     cycle.calf_sex = AnimalSex(rows[0]['sex'])
     await db.flush()
-    cycles = (await db.execute(select(ReproductiveCycle).where(
-        ReproductiveCycle.animal_id == dam.id, ReproductiveCycle.actual_calving_date.isnot(None),
-        ReproductiveCycle.calving_outcome != CalvingOutcome.ABORTION
-    ).order_by(ReproductiveCycle.actual_calving_date, ReproductiveCycle.id))).scalars().all()
-    previous = baseline_date if baseline_date and cycles and baseline_date < cycles[0].actual_calving_date else None
-    for item in cycles:
-        item.calving_interval_days = (item.actual_calving_date - previous).days if previous else None
-        item.days_to_service = (item.service_date - previous).days if item.service_date and previous else None
-        previous = item.actual_calving_date
-    dam.last_calving_date = previous
-    dam.lifetime_calvings = len(cycles)
     from services.reproduction import _sync_cycle_calving_status
+    from services.dam_productivity import refresh_dam_summary
     await _sync_cycle_calving_status(db, cycle)
-    dam.last_calving_date = previous
+    await refresh_dam_summary(db, dam.id)
     from services.transitions import _maybe_first_calving_transition
     await _maybe_first_calving_transition(db, dam.id, user_id)
     if event_id:
@@ -226,3 +215,5 @@ async def retag_temporary(db, animal, new_tag, user_id):
                                id_value=new_tag, is_active=True, created_by=user_id))
     animal.tag_number = new_tag
     animal.is_temp_tag = False
+    from services.dam_productivity import refresh_related_dams
+    await refresh_related_dams(db, [animal])

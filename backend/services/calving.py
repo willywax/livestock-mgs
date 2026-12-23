@@ -1,9 +1,8 @@
 """Calvings: one source of truth (reproductive_cycles with actual_calving_date), the historical
 backfill that fills it, dam totals, and breeding-female counts for the calving rate.
 
-A calving is one cycle. Its calves are, in order: the cycle's `offspring` JSON; animals linked by
-`birth_cycle_id` or `calf_animal_id`; then animals with the same `dam_id` born within
-TWIN_WINDOW_DAYS of the calving date that no other cycle claims ("others count via dam_id").
+Read calculations delegate to dam_productivity (decision 0018). Registered offspring follow
+animals.dam_id; the live calculator reconciles cycle links and the twin window for report rows.
 Callers own the transaction; nothing here commits.
 """
 from datetime import date
@@ -21,8 +20,6 @@ TWIN_WINDOW_DAYS = 2  # same dam, birth dates this close = one calving
 BACKFILL = "BACKFILL"
 BREEDING_CATEGORIES = ("Koo", "Mitamba")
 BREEDING_AGE_MONTHS = {SpeciesType.CATTLE: 24, SpeciesType.SHEEP: 18, SpeciesType.GOAT: 18}
-_LIVE_OUTCOMES = (CalvingOutcome.LIVE_CALF, CalvingOutcome.ASSISTED_LIVE)
-_DEAD_OUTCOMES = (CalvingOutcome.STILLBIRTH, CalvingOutcome.ASSISTED_DEAD)
 
 
 def _calving_filter():
@@ -42,86 +39,17 @@ def months_before(day: date, months: int) -> date:
 
 # ---------------------------------------------------------------- reading
 async def load_calvings(db: AsyncSession, species: Optional[SpeciesType] = None) -> List[dict]:
-    """Every calving (all dates), oldest first, with its calves and derived counts.
-
-    Each dict: cycle_id, dam_id, dam_location_id, species, farm_id, calved_date, outcome (enum or None),
-    interval (stored, else days since the dam's previous calving), source, calves [{animal_id,
-    outcome 'LIVE'|'STILLBIRTH', sex}], born, live, stillbirths.
-    """
-    rc = ReproductiveCycle
-    q = (select(rc.id, rc.animal_id, rc.actual_calving_date, rc.calving_outcome, rc.calving_interval_days,
-                rc.calf_animal_id, rc.calf_sex, rc.offspring, rc.birth_farm_id, rc.source,
-                Animal.species, Animal.location_id)
-         .join(Animal, Animal.id == rc.animal_id).where(*_calving_filter()))
+    """Report projection of the shared live dam calculator (batched, no per-dam queries)."""
+    from services.dam_productivity import dam_productivity, productivity_inputs
+    query = select(Animal.id).join(ReproductiveCycle, ReproductiveCycle.animal_id == Animal.id).distinct()
     if species is not None:
-        q = q.where(Animal.species == species)
-    cycles = (await db.execute(q.order_by(rc.actual_calving_date, rc.id))).all()
-    if not cycles:
-        return []
-    calf_ids = select(rc.calf_animal_id).where(rc.calf_animal_id.isnot(None))
-    kids = (await db.execute(
-        select(Animal.id, Animal.sex, Animal.dam_id, Animal.birth_date, Animal.birth_cycle_id,
-               Animal.acquisition_type, Animal.acquisition_date)
-        .where(or_(Animal.dam_id.isnot(None), Animal.birth_cycle_id.isnot(None), Animal.id.in_(calf_ids)))
-        .order_by(Animal.id)
-    )).all()
-    kid_by_id = {k.id: k for k in kids}
-
-    # Pass 1: explicit links. An animal belongs to at most one calving.
-    claimed: Dict[int, int] = {}
-    calves: Dict[int, List[dict]] = {c.id: [] for c in cycles}
-    for c in cycles:
-        for child in c.offspring or []:
-            animal_id = child.get('animal_id')
-            if animal_id and animal_id in claimed:
-                continue
-            calves[c.id].append(dict(animal_id=animal_id, sex=child.get('sex'),
-                                     outcome='LIVE' if child.get('outcome') == 'LIVE' else 'STILLBIRTH'))
-            if animal_id:
-                claimed[animal_id] = c.id
-    for k in kids:
-        if k.birth_cycle_id in calves and k.id not in claimed:
-            claimed[k.id] = k.birth_cycle_id
-            calves[k.birth_cycle_id].append(dict(animal_id=k.id, sex=k.sex.value, outcome='LIVE'))
-    for c in cycles:
-        k = kid_by_id.get(c.calf_animal_id)
-        if k and k.id not in claimed:
-            claimed[k.id] = c.id
-            calves[c.id].append(dict(animal_id=k.id, sex=k.sex.value, outcome='LIVE'))
-    # Pass 2: same dam, born within the twin window of the nearest calving.
-    by_dam: Dict[int, list] = {}
-    for c in cycles:
-        by_dam.setdefault(c.animal_id, []).append(c)
-    for k in kids:
-        born = born_on(k.birth_date, k.acquisition_type, k.acquisition_date)
-        if k.id in claimed or not k.dam_id or not born:
-            continue
-        near = [c for c in by_dam.get(k.dam_id, []) if abs((c.actual_calving_date - born).days) <= TWIN_WINDOW_DAYS]
-        if near:
-            c = min(near, key=lambda x: (abs((x.actual_calving_date - born).days), x.id))
-            claimed[k.id] = c.id
-            calves[c.id].append(dict(animal_id=k.id, sex=k.sex.value, outcome='LIVE'))
-
-    out, previous = [], {}
-    for c in cycles:
-        listed = calves[c.id]
-        if listed:
-            live = sum(x['outcome'] == 'LIVE' for x in listed)
-            born, still = len(listed), len(listed) - live
-        else:  # a calving recorded without calves still means at least one birth
-            born = 1
-            live = int(c.calving_outcome in _LIVE_OUTCOMES)
-            still = int(c.calving_outcome in _DEAD_OUTCOMES)
-        prev = previous.get(c.animal_id)
-        interval = c.calving_interval_days
-        if interval is None and prev is not None and prev < c.actual_calving_date:
-            interval = (c.actual_calving_date - prev).days
-        previous[c.animal_id] = c.actual_calving_date
-        out.append(dict(cycle_id=c.id, dam_id=c.animal_id, dam_location_id=c.location_id, species=c.species,
-                        farm_id=c.birth_farm_id or c.location_id, calved_date=c.actual_calving_date,
-                        outcome=c.calving_outcome, interval=interval, source=c.source,
-                        calf_sex=c.calf_sex, calves=listed, born=born, live=live, stillbirths=still))
-    return out
+        query = query.where(Animal.species == species)
+    ids = (await db.scalars(query)).all()
+    inputs = await productivity_inputs(db, ids)
+    rows = []
+    for dam_id in ids:
+        rows.extend((await dam_productivity(db, dam_id, _inputs=inputs)).calving_records)
+    return sorted((r for r in rows if r['calved_date']), key=lambda r: (r['calved_date'], r['cycle_id']))
 
 
 def summarize(rows: List[dict]) -> dict:
@@ -185,24 +113,10 @@ async def breeding_females(db: AsyncSession, day: date, species: Optional[Specie
 
 # ---------------------------------------------------------------- writing
 async def recompute_dams(db: AsyncSession, dam_ids: Iterable[int]) -> None:
-    """Intervals, days_to_service, lifetime_calvings and last_calving_date from the dam's calvings
-    (same rules as services/births.py save_birth). last_calving_date never moves backwards."""
+    """Compatibility batch wrapper; all cache writes use refresh_dam_summary."""
+    from services.dam_productivity import refresh_dam_summary
     for dam_id in sorted(set(dam_ids)):
-        dam = await db.get(Animal, dam_id)
-        cycles = (await db.execute(
-            select(ReproductiveCycle).where(ReproductiveCycle.animal_id == dam_id, *_calving_filter())
-            .order_by(ReproductiveCycle.actual_calving_date, ReproductiveCycle.id))).scalars().all()
-        if dam is None or not cycles:
-            continue
-        baseline = dam.last_calving_date
-        previous = baseline if baseline and baseline < cycles[0].actual_calving_date else None
-        for item in cycles:
-            item.calving_interval_days = (item.actual_calving_date - previous).days if previous else None
-            item.days_to_service = (item.service_date - previous).days if item.service_date and previous else None
-            previous = item.actual_calving_date
-        dam.lifetime_calvings = len(cycles)
-        dam.last_calving_date = max(d for d in (baseline, previous) if d)
-    await db.flush()
+        await refresh_dam_summary(db, dam_id)
 
 
 def _cluster(calves: List[tuple]) -> List[List[tuple]]:
@@ -273,7 +187,7 @@ async def backfill_calvings(db: AsyncSession) -> dict:
     for calf in calves:
         if calf.id not in linked and calf.dam_id != calf.id:
             pending.setdefault(calf.dam_id, []).append((calf.birth_date, calf.id, calf))
-    touched = set()
+    touched = set(dam_ids)
     for dam_id, items in pending.items():
         existing = (await db.execute(select(rc).where(rc.animal_id == dam_id, *_calving_filter())
                                      .order_by(rc.actual_calving_date, rc.id))).scalars().all()

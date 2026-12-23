@@ -1,3 +1,4 @@
+import AnimalDeathDialog from '../components/AnimalDeathDialog';
 import DailyLogTimeline from '../components/DailyLogTimeline';
 import ReproductiveEventDialog from '../components/ReproductiveEventDialog';
 import FamilyTab from '../components/FamilyTab';
@@ -547,7 +548,7 @@ function CategoryHistory({ animalId }) {
   );
 }
 
-function IdentityCard({ animal, canWrite, isAdmin, onReplaceTag, reproductiveSummary }) {
+function IdentityCard({ animal, canWrite, isAdmin, onReplaceTag, reproductiveSummary, onChanged }) {
   const navigate = useNavigate();
   return (
     <Card data-testid="identity-card">
@@ -611,6 +612,8 @@ function IdentityCard({ animal, canWrite, isAdmin, onReplaceTag, reproductiveSum
         )}
         <p className="text-sm">{animal.location_name || '—'}</p>
         <div><Badge className={STATUS_BADGE[animal.status]}>{animal.status}</Badge></div>
+        {animal.status === 'dead' && <p className="text-sm">Logged cause: {animal.death_cause || 'Not recorded'}</p>}
+        {canWrite && animal.status === 'active' && <AnimalDeathDialog animal={animal} onSaved={onChanged} />}
         <p className="text-sm text-muted-foreground">
           <span className="capitalize">{animal.acquisition_type?.replace('_', ' ')}</span>
           {animal.acquisition_date ? ` · ${fmt(animal.acquisition_date)}` : ''}
@@ -1367,7 +1370,7 @@ function AnimalDetail() {
             animalId={animal.id} photos={photos} loading={loading.photos}
             canWrite={isDataEntry} isAdmin={isAdmin} onChanged={loadPhotos}
           />
-          <IdentityCard animal={animal} canWrite={isDataEntry} isAdmin={isAdmin} onReplaceTag={() => setReplaceDialog(true)}
+          <IdentityCard onChanged={reloadAnimal} animal={animal} canWrite={isDataEntry} isAdmin={isAdmin} onReplaceTag={() => setReplaceDialog(true)}
             reproductiveSummary={reproductiveSummary?.animalId === id ? reproductiveSummary.data : null} />
         </div>
         <div className="lg:col-span-2">

@@ -1,5 +1,7 @@
 # Backend module map
 
+> 2026-12-22: `services/dam_productivity.py` owns live `dam_productivity`, batch input loading, exit valuation and transactional `refresh_dam_summary` (plus related/event wrappers). `scripts/recompute_dam_summaries.py --dry-run` repairs caches idempotently. Existing calving/family/report modules delegate to it. See [mutation-path audit](../FAMILY_PRODUCTIVITY.md).
+
 Read this first for any backend task. Since decision 0012 (2026-11-21) the former 7,437-line `backend/server.py` and 708-line `backend/models.py` are split by domain. Behaviour, URLs, OpenAPI and DDL are unchanged (verified: identical OpenAPI JSON, identical PostgreSQL `CREATE TABLE`/`CREATE INDEX` output, same 246 SQLite tests).
 
 ## Layout
@@ -33,6 +35,7 @@ backend/
 | `routers/farm_health.py` | 484 | 12 | Farm-health events, intervals, upcoming, last events |
 | `routers/imports.py` | 259 | 4 | CSV templates and imports (locations, opening balances) |
 | `routers/locations.py` | 74 | 4 | Locations |
+| `routers/deaths.py` | 70 | 3 | `/deaths`, `/deaths/export`, `/deaths/{event_id}` (read-only, any role; decision 0019) |
 | `routers/mortality.py` | 359 | 14 | Death causes, mortality thresholds, `/reports/mortality` (+ calendar-year analytics), mortality targets, `/herd-opening`, admin rebuild, `/internal/herd-opening/close-year` (OIDC) |
 | `routers/opening_balances.py` | 128 | 3 | Opening balances |
 | `routers/pd_import.py` | 99 | 1 | `/admin/import/pd-tests` |
@@ -62,6 +65,8 @@ backend/
 | `services/cycle_outcome.py` | 468 | `cycle_result`, `is_overdue`, `find_open_cycle` (shared by births and abortions), `close_aborted`, `revert_source`, `apply_result`, `close_candidates`, `preview_csv`, change log (decision 0014) |
 | `services/dam_resolution.py` | 109 | `_females_by_tag`, `_pick_dam` (moved from reports_router), `resolve_mother_tags`, `resolve_birth_event_dams` |
 | `services/mortality.py` | 14 | `_validate_death_cause` |
+| `services/death_logging.py` | ~120 | `validate_death` (one rule set for every death write path), `death_values`, `death_response` (`animal_label`), `save_animal_death` (animal page/register; decision 0019) |
+| `services/death_records.py` | ~330 | `DeathFilters`, `load_rows` (one row per animal + untagged remainder), `death_record`, `export_csv`, `export_xlsx` (stdlib) |
 | `services/herd_opening.py` | 349 | `stock_deltas` (fast copy of `event_stock_adjustments`, kept equal by a test), `snapshots_at` (one-pass snapshots), `reconstruct_openings`, `load_herd_openings` (read-only), `rebuild_herd_opening`, `close_year`, `eat_today`, `transition_moves`, `_mark_stale` before_flush listener (decisions 0016-0017) |
 | `services/mortality_analytics.py` | 478 | `positive_deltas` (positive part of `event_stock_adjustments`, kept equal by a test), `year_analytics` (by_category, series, cause matrix, cumulative, tiles), `load_year`, at-risk helpers, `calf_loss`, `poisson_p`, `build_insights` (decision 0016) |
 | `services/common.py` | 41 | `_ANY_ROLE`, gestation/breeding constants, `_require_animal`, `_require_location`, `_CYCLE_LOAD` |

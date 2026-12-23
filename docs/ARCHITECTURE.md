@@ -1,4 +1,6 @@
 # Architecture
+
+> 2026-12-22: Dam productivity is centralized in `services/dam_productivity.py` (decision 0018). Family and reproductive reports use live calculations; `refresh_dam_summary` owns stored count/date/interval caches. Productivity-related event/link/register changes and summary refreshes share the stock/event transaction. See [source and write-path audit](FAMILY_PRODUCTIVITY.md).
 Short map. Full detail (inventory, request flow, UI routes, risks): [context/architecture.md](context/architecture.md). Task-to-file lookup: [context/codemap.md](context/codemap.md).
 
 ## Modules

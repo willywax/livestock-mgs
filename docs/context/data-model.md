@@ -1,5 +1,7 @@
 # Data model
 
+> 2026-12-22: Decision 0018 adds no schema. Dam count/date and cycle interval/service-day columns are caches owned by `refresh_dam_summary`; productivity GETs calculate live. `source=IMPORT_LAST_CALVING` preserves imported date observations without inventing calf outcomes. See [repair procedure](../FAMILY_PRODUCTIVITY.md).
+
 > **Updated 2026-11-08:** the Herd Tag Registry integration was removed from the application (docs/decisions/0007). Content below was trimmed accordingly; line numbers are from the 2026-10-08 snapshot and have shifted. Treat anything still mentioning the Registry as historical.
 
 
@@ -66,6 +68,7 @@ Source: `backend/models/core.py`.
 - `to_category_id: Integer ? [FK categories.id]`; `notes: Text ?`; `is_stock_event: Boolean ? [default=True]`.
 - `animal_tags: Text ?`; `cause_of_death: String(255) ?`; `disease_id: Integer ? [FK diseases.id]`.
 - `days_sick: Integer ?`; `attending_vet: String(255) ?`; `abortion_stage: SQLEnum(AbortionStage) ?`.
+- Death logging (2026-12-23, decision 0019, `migrations/add_death_logging.sql`, all nullable): `death_type: String(20) ?` (SUDDEN, ILLNESS, PREDATOR, ACCIDENT, BIRTH_RELATED, SLAUGHTER; null = legacy); `last_seen_healthy: Date ?`; `sick_since: Date ?`; `predator: Text ?`; `slaughter_reason: Text ?`; `logged_at: DateTime(tz) ?` (default `now()`, server-set on create, kept on edit; backfilled from `created_at`).
 - `mother_tag: String(100) ?`; `offspring_tags: Text ?`; `buyer_name: String(255) ?`.
 - `offspring: JSON ?` (added on `feat/birth-tags` by migrations/add_birth_tags.sql only, not startup DDL): structured birth offspring, a copy of the cycle's `offspring` list written by `services/births.py` `save_daily_birth`; `offspring_tags` and `count` are then derived from it (live offspring only).
 - `buyer_phone: String(50) ?`; `buyer_address: Text ?`; `sale_price: Integer ?`.

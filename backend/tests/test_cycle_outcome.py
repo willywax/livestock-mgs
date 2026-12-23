@@ -100,7 +100,7 @@ async def test_bulk_calved_creates_calving_and_updates_dam(client, db_session):
     calf = await db_session.get(Animal, c.calf_animal_id)
     assert (calf.dam_id, calf.birth_date, calf.is_temp_tag, calf.sex) == (dam.id, date(2025, 10, 25), True, AnimalSex.FEMALE)
     d = await fresh(db_session, Animal, dam.id)
-    assert (d.last_calving_date, d.lifetime_calvings, c.calving_interval_days) == (date(2025, 10, 25), 1, 659)
+    assert (d.last_calving_date, d.lifetime_calvings, c.calving_interval_days) == (date(2025, 10, 25), 1, None)  # a stored date is not a prior CALVED cycle
     [log_row] = await changes(db_session, cycle.id)
     assert (log_row.source, log_row.note, log_row.before["status"], log_row.after["status"]) == (
         "bulk", "found with calf", "PREGNANT", "CALVED")
