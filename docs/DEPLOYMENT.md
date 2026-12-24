@@ -1,4 +1,19 @@
 # Deployment
+
+## Verified release: 2026-12-24 - death records, reviews and mortality analytics
+- Application commit `b5e5dfc` pushed to `main`, built from a clean Git archive and deployed to `elitagroup`, `us-central1`. Backend `shamba-backend-b5e5dfc` and frontend `srcstock-b5e5dfc` each serve 100% of traffic.
+- Cloud Builds succeeded: backend `45e61a2e-9d09-4955-a73f-0e566cf3e082`, frontend `abf8a3f7-b8b2-4dfd-83c8-bc3d03a8a71f`. Images tagged `b5e5dfc`.
+- Fixed a release blocker found during PostgreSQL rehearsal: a semicolon inside the death-logging SQL comment broke startup's statement splitting.
+- Before production migrations, created a PostgreSQL custom-format backup at `C:/Users/LENOVO/Documents/Shamba-backups/2026-12-24-b5e5dfc.dump` (304406 bytes), verified its archive listing, and successfully restored it to isolated PostgreSQL 17. This is a local logical backup, not a Neon branch snapshot.
+- Applied `add_death_logging.sql`, then `add_death_reviews.sql`, then `add_mortality_alerts.sql` to production in separate transactions with lock/statement timeouts. Core event, animal, stock and cycle row counts stayed unchanged. All 41 ORM tables/columns validated; no invalid indexes or missing historical `logged_at` values; zero death reviews immediately after migration.
+- First tested migrations twice against the previous release schema on isolated PostgreSQL 16, then against the restored production data on PostgreSQL 17. Repeated startup DDL succeeded on both.
+- Validation: 446 offline backend tests, 72 frontend tests, import check, syntax lint and normal production build passed. Strict CI build rejected the four existing React hook warnings; the deployment-mode build succeeded with those warnings. Existing deprecation warnings remain.
+- Preserved existing runtime settings; set `REVIEWS_START_DATE=2026-12-24` and the internal scheduler audience/service-account allowlist. Existing photo bucket configuration is present.
+- Created `shamba-scheduler@elitagroup.iam.gserviceaccount.com` and enabled `shamba-close-year` (00:30 EAT every 1 January) and `shamba-mortality-alerts` (02:15 EAT daily) in `us-central1`. Scheduled jobs were not force-run during release.
+- Live checks: frontend HTML, main JavaScript and API OpenAPI returned HTTP 200. New routes and frontend bundle markers are present; unauthenticated feature reads return 403 and the internal scan returns 401. No ERROR-level entries were returned for the new backend revision at release verification.
+- Historical calving/abortion backfills and dam-summary recomputation were not run. Interactive login, authenticated browser workflows and evidence uploads remain unverified.
+- Rollback: route frontend to `srcstock-3c4e5de`, then backend to `shamba-backend-3c4e5de`; leave additive migrations in place. Pause the new scheduler jobs if rolling back, since the older backend lacks the mortality scan route.
+
 ## Verified release: 2026-12-21 - December livestock features
 - Application commit `3c4e5de` fast-forwarded into default branch `main` and pushed to `origin`.
 - Built from a clean Git archive and deployed to `elitagroup`, `us-central1`. Backend `shamba-backend-3c4e5de` and frontend `srcstock-3c4e5de` each serve 100% of traffic; runtime configuration retained.
