@@ -1,4 +1,4 @@
--- Structured death logging (all nullable, repeatable; bootstrap runs it on every start).
+-- Structured death logging (all nullable, repeatable). Bootstrap runs it on every start.
 ALTER TABLE events ADD COLUMN IF NOT EXISTS death_type VARCHAR(20);
 ALTER TABLE events ADD COLUMN IF NOT EXISTS last_seen_healthy DATE;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS sick_since DATE;

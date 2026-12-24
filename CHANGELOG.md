@@ -1,5 +1,8 @@
 # Changelog
 
+## Release startup fix (2026-12-24)
+- Removed a semicolon from the death-logging migration comment: startup splits this file on semicolons, so the comment previously caused a PostgreSQL syntax error. Verified migrations twice and repeated startup DDL on isolated PostgreSQL.
+
 ## feat/mortality-analytics (2026-12-24)
 - `GET /api/reports/mortality/analytics` (decision 0021): tiles (preventable % of reviewed, sudden %, not yet reviewed, overdue reviews, open actions), death type by farm/category/month, preventability by farm/category/cause/treated by, logged vs confirmed cause agreement, age histogram and young-stock loss, illness (days sick, days to first treatment, treated vs not, outcomes by treated by), prevention status at death vs farm health intervals, dams with 2+ offspring deaths, logging/review/action discipline. Built from the death list rows; every bucket returns its `/api/deaths` filters and a test opens all of them. `/api/reports/mortality` is unchanged.
 - New additive `/api/deaths` filters and row fields for those drill-downs (bands, treated, dam, cause match, prevention, review awaiting/overdue).
