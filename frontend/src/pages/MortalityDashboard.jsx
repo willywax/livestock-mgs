@@ -1,11 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { format } from 'date-fns';
 import { Link, useNavigate } from 'react-router-dom';
-import { deathsUrl, monthRange } from '../lib/deathLinks';
+import { toast } from 'sonner';
+import { deathsSearch, deathsUrl, monthRange, recordUrl } from '../lib/deathLinks';
 import { ResponsiveContainer, LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, LabelList } from 'recharts';
 import DateRangePicker from '../components/DateRangePicker';
-import { getLocations, getMortalityReport } from '../lib/api';
+import { acknowledgeMortalityAlert, getCategories, getDeaths, getLocations, getMortalityAlerts, getMortalityAnalytics, getMortalityReport } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import {
+  AgeSection, AlertList, CausesSection, DamsSection, DeathTypeSection, DisciplineSection, IllnessSection, PreventionSection, Tiles,
+} from '../components/mortality/MortalitySections';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 
 const speciesNames = { cattle: 'Cattle', sheep: 'Sheep', goat: 'Goats' };
@@ -23,10 +29,49 @@ function initialRange() {
   return { from: new Date(Number(values.year), 0, 1), to: new Date(Number(values.year), Number(values.month) - 1, Number(values.day)) };
 }
 
+export const TABS = [['overview', 'Overview'], ['causes', 'Causes'], ['age', 'Age'], ['illness', 'Illness & treatment'],
+  ['prevention', 'Prevention'], ['discipline', 'Discipline'], ['deaths', 'Deaths list']];
+
+function DeathsPreview({ filters }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const search = deathsSearch({ ...filters, page_size: 25 });
+  useEffect(() => {
+    let active = true;
+    setData(null); setError('');
+    getDeaths(search).then(({ data: body }) => { if (active) setData(body); })
+      .catch(() => { if (active) setError('Could not load deaths.'); });
+    return () => { active = false; };
+  }, [search]);
+  if (error) return <p role="alert" className="text-sm text-red-700">{error}</p>;
+  if (!data) return <p role="status" className="rounded-lg border p-6">Loading deaths…</p>;
+  return <Card><CardContent className="space-y-3 pt-6">
+    <p className="text-sm text-muted-foreground">{data.total} rows · {data.total_head} head · showing the latest {Math.min(25, data.rows.length)}.{' '}
+      <Link className="font-medium underline" to={deathsUrl(filters)}>Open the full death list</Link> to filter, sort or export.</p>
+    <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>
+      {['Tag', 'Died', 'Farm', 'How', 'Cause', 'Review'].map((h) => <th key={h} className="border-b p-2 font-medium">{h}</th>)}</tr></thead>
+      <tbody>{data.rows.map((row) => <tr key={row.key} className="border-b last:border-0">
+        <td className="whitespace-nowrap p-2"><Link className="underline" to={recordUrl(row)}>{row.tag}{row.head > 1 ? ` ×${row.head}` : ''}</Link></td>
+        <td className="whitespace-nowrap p-2">{row.death_date}</td><td className="p-2">{row.farm}</td>
+        <td className="p-2">{(row.death_type || '—').toLowerCase().replace('_', ' ')}</td>
+        <td className="p-2">{row.cause_confirmed || row.cause_logged || '—'}</td>
+        <td className="p-2">{row.review_overdue ? <span className="text-red-700">overdue</span> : row.review_status}</td></tr>)}
+      {!data.rows.length && <tr><td colSpan={6} className="p-6 text-center text-muted-foreground">No deaths match these filters.</td></tr>}</tbody>
+    </table></div></CardContent></Card>;
+}
+
 export default function MortalityDashboard() {
   const [range, setRange] = useState(initialRange);
   const [location, setLocation] = useState('');
   const [species, setSpecies] = useState('');
+  const [category, setCategory] = useState('');
+  const [categories, setCategories] = useState([]);
+  const [tab, setTab] = useState('overview');
+  const [analytics, setAnalytics] = useState(null);
+  const [analyticsError, setAnalyticsError] = useState('');
+  const [alerts, setAlerts] = useState([]);
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
   const [locations, setLocations] = useState([]);
   const [locationError, setLocationError] = useState('');
   const [report, setReport] = useState(null);
@@ -37,7 +82,8 @@ export default function MortalityDashboard() {
   const dateTo = format(range.to, 'yyyy-MM-dd');
   const navigate = useNavigate();
   // Every number links to the death list with the same filters, so its head total matches.
-  const base = { date_from: dateFrom, date_to: dateTo, farm: location, species };
+  const base = { date_from: dateFrom, date_to: dateTo, farm: location, species, category };
+  const baseSearch = deathsSearch(base);
   const drill = (extra) => deathsUrl({ ...base, ...extra });
 
   useEffect(() => {
@@ -50,13 +96,43 @@ export default function MortalityDashboard() {
 
   useEffect(() => {
     let active = true;
+    setCategories([]);
+    if (species) getCategories(species).then(({ data }) => { if (active) setCategories(data); }).catch(() => {});
+    return () => { active = false; };
+  }, [species]);
+
+  useEffect(() => {
+    let active = true;
+    setAnalytics(null); setAnalyticsError('');
+    getMortalityAnalytics(baseSearch).then(({ data }) => { if (active) setAnalytics(data); })
+      .catch(() => { if (active) setAnalyticsError('Could not load the mortality breakdowns. Please retry.'); });
+    getMortalityAlerts({ status: 'open' }).then(({ data }) => { if (active) setAlerts(data); }).catch(() => {});
+    return () => { active = false; };
+  }, [baseSearch, refresh]);
+
+  async function acknowledge(alert) {
+    const note = window.prompt(`Acknowledge the alert for ${alert.head} sudden deaths at ${alert.farm}. What was done?`);
+    if (note == null) return;
+    if (!note.trim()) { toast.error('A note is required'); return; }
+    try {
+      await acknowledgeMortalityAlert(alert.id, note.trim());
+      toast.success('Alert acknowledged');
+      setAlerts((rows) => rows.filter((row) => row.id !== alert.id));
+    } catch (err) {
+      toast.error(typeof err.response?.data?.detail === 'string' ? err.response.data.detail : 'Could not acknowledge the alert');
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
     setLoading(true); setError(''); setReport(null);
-    getMortalityReport({ date_from: dateFrom, date_to: dateTo, location_id: location || undefined, species: species || undefined })
+    getMortalityReport({ date_from: dateFrom, date_to: dateTo, location_id: location || undefined, species: species || undefined,
+      category_id: category || undefined })
       .then(({ data }) => { if (active) setReport(data); })
       .catch(() => { if (active) setError('Could not load mortality data. Please retry.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [dateFrom, dateTo, location, species, refresh]);
+  }, [dateFrom, dateTo, location, species, category, refresh]);
 
   const farms = [...(report?.by_farm || [])].sort((a, b) => Number(b.is_alert) - Number(a.is_alert)
     || (b.mortality_rate_pct ?? -Infinity) - (a.mortality_rate_pct ?? -Infinity) || a.farm.localeCompare(b.farm));
@@ -75,12 +151,32 @@ export default function MortalityDashboard() {
       <label className="text-sm">Farm<select value={location} onChange={(event) => setLocation(event.target.value)} className="mt-1 block w-48 rounded-md border bg-background p-2">
         <option value="">All farms</option>{locations.map((loc) => <option key={loc.id} value={loc.id}>{loc.name}</option>)}
       </select></label>
-      <label className="text-sm">Species<select value={species} onChange={(event) => setSpecies(event.target.value)} className="mt-1 block w-40 rounded-md border bg-background p-2">
+      <label className="text-sm">Species<select value={species} onChange={(event) => { setSpecies(event.target.value); setCategory(''); }} className="mt-1 block w-40 rounded-md border bg-background p-2">
         <option value="">All species</option>{Object.entries(speciesNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>
+      <label className="text-sm">Category<select value={category} disabled={!species} onChange={(event) => setCategory(event.target.value)} className="mt-1 block w-40 rounded-md border bg-background p-2 disabled:opacity-60">
+        <option value="">{species ? 'All categories' : 'Pick a species'}</option>{categories.map((cat) => <option key={cat.id} value={cat.id}>{cat.name_sw}</option>)}
       </select></label>
       <Button variant="outline" onClick={() => setRefresh((value) => value + 1)}>Refresh</Button>
     </div>
     {locationError && <p role="alert" className="text-sm text-red-700">{locationError}</p>}
+    <AlertList alerts={alerts} isAdmin={isAdmin} onAcknowledge={acknowledge} />
+    <Tabs value={tab} onValueChange={setTab}>
+      <TabsList className="h-auto w-full justify-start overflow-x-auto whitespace-nowrap">
+        {TABS.map(([value, text]) => <TabsTrigger key={value} value={value}>{text}</TabsTrigger>)}</TabsList>
+      {TABS.filter(([value]) => !['overview', 'deaths'].includes(value)).map(([value]) => <TabsContent key={value} value={value} className="mt-4">
+        {analyticsError ? <div role="alert" className="rounded-lg bg-red-50 p-4 text-red-800">{analyticsError}</div>
+          : !analytics ? <p role="status" className="rounded-lg border p-8">Loading…</p>
+          : value === 'causes' ? <div className="space-y-4"><DeathTypeSection matrix={analytics.death_type} /><CausesSection data={analytics} /></div>
+          : value === 'age' ? <div className="space-y-4"><AgeSection age={analytics.age} calfLoss={report?.calf_loss} /><DamsSection dams={analytics.dams} /></div>
+          : value === 'illness' ? <IllnessSection illness={analytics.illness} />
+          : value === 'prevention' ? <PreventionSection prevention={analytics.prevention} />
+          : <DisciplineSection discipline={analytics.discipline} />}
+      </TabsContent>)}
+      <TabsContent value="deaths" className="mt-4"><DeathsPreview filters={base} /></TabsContent>
+      <TabsContent value="overview" className="mt-4 space-y-6">
+    {analytics && <Tiles tiles={analytics.tiles} />}
+    {category && <p className="text-xs text-muted-foreground">The tiles and the other tabs use the category. The rate cards, monthly chart, cause chart and farm table below cover every category of the species.</p>}
     {loading ? <p role="status" className="rounded-lg border p-8">Loading mortality report…</p> : error ?
       <div role="alert" className="rounded-lg bg-red-50 p-4 text-red-800">{error} <Button variant="outline" onClick={() => setRefresh((value) => value + 1)}>Retry</Button></div> : report && <>
       {report.flagged.length > 0 && <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-4 font-medium text-red-800">
@@ -127,5 +223,7 @@ export default function MortalityDashboard() {
         </table></div>
       </CardContent></Card>
     </>}
+      </TabsContent>
+    </Tabs>
   </div>;
 }

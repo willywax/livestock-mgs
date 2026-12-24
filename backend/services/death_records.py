@@ -21,12 +21,18 @@ from models import (
     Animal, AnimalNote, Category, DailyLog, DeathCause, Disease, Event, EventAnimalLink, EventType,
     FarmHealthEvent, Location, User,
 )
+from services.death_context import (
+    DELAY_BANDS, PREVENTION_STATUSES, PREVENTION_TYPES, SICK_BANDS, TREATMENT_DELAY_BANDS, attach_context, delay_band, sick_band,
+)
 from services.herd_opening import EAT
 from services.mortality_analytics import add_months
 
 UNTAGGED = 'untagged'
 AGE_GROUPS = ('0-7d', '8-30d', '1-3m', '3-7m', '7-24m', '2y+')
-REVIEW_STATUSES = ('unreviewed', 'reviewed')
+# awaiting = unreviewed and not pre-review; overdue = its review is past due (decision 0021).
+REVIEW_STATUSES = ('unreviewed', 'reviewed', 'awaiting', 'overdue')
+AGE_UNKNOWN = 'unknown'
+NO_TREATER = '(none)'
 PREVENTABLE = ('yes', 'likely', 'no', 'unknown')
 HEALTH_WINDOW_DAYS = 30
 COLUMNS = [  # (key, heading): list, CSV and Excel share this order
@@ -60,6 +66,17 @@ class DeathFilters:
     review_status: Optional[str] = None
     treated_by: Optional[str] = None
     tag: Optional[str] = None
+    # Drill-down filters added for the mortality analytics (decision 0021).
+    treated: Optional[str] = None             # yes | no
+    treated_by_is: Optional[str] = None       # exact name, case-insensitive; '(none)' = no name
+    dam_id: Optional[int] = None
+    cause_logged_id: Optional[int] = None
+    cause_match: Optional[str] = None         # agree | differ (reviewed deaths with a logged cause)
+    days_sick_band: List[str] = field(default_factory=list)
+    delay_band: List[str] = field(default_factory=list)
+    treatment_delay_band: List[str] = field(default_factory=list)
+    prevention: Optional[str] = None          # overdue | ok | no_schedule
+    prevention_type: Optional[str] = None     # dipping | vaccination | deworming: `prevention` for that type only
     sort: str = 'death_date'
     order: str = 'desc'
 
@@ -77,8 +94,21 @@ def check_filters(f: DeathFilters) -> DeathFilters:
     if f.date_from and f.date_to and f.date_from > f.date_to:
         bad('date_from must not be after date_to.')
     for value in f.age_group:
-        if value not in AGE_GROUPS:
-            bad(f"Unknown age group '{value}'. Use: {', '.join(AGE_GROUPS)}.")
+        if value not in AGE_GROUPS and value != AGE_UNKNOWN:
+            bad(f"Unknown age group '{value}'. Use: {', '.join(AGE_GROUPS)}, {AGE_UNKNOWN}.")
+    for name, allowed in (('days_sick_band', SICK_BANDS), ('delay_band', DELAY_BANDS),
+                          ('treatment_delay_band', TREATMENT_DELAY_BANDS)):
+        for value in getattr(f, name):
+            if value not in allowed:
+                bad(f"Unknown {name} '{value}'. Use: {', '.join(allowed)}.")
+    if f.treated is not None and f.treated not in ('yes', 'no'):
+        bad('treated must be yes or no.')
+    if f.cause_match is not None and f.cause_match not in ('agree', 'differ'):
+        bad('cause_match must be agree or differ.')
+    if f.prevention is not None and f.prevention not in PREVENTION_STATUSES:
+        bad(f"prevention must be one of {', '.join(PREVENTION_STATUSES)}.")
+    if f.prevention_type is not None and f.prevention_type not in [t.value for t in PREVENTION_TYPES]:
+        bad('prevention_type must be dipping, vaccination or deworming.')
     f.death_type = [value.upper() for value in f.death_type]
     for value in f.death_type:
         if value not in DEATH_TYPES and value != 'UNSPECIFIED':
@@ -86,7 +116,7 @@ def check_filters(f: DeathFilters) -> DeathFilters:
     if f.preventable is not None and f.preventable not in PREVENTABLE:
         bad('preventable must be yes, likely, no or unknown.')
     if f.review_status is not None and f.review_status not in REVIEW_STATUSES:
-        bad('review_status must be unreviewed or reviewed.')
+        bad(f"review_status must be one of {', '.join(REVIEW_STATUSES)}.")
     if f.sort not in SORTABLE:
         bad(f"Cannot sort by '{f.sort}'.")
     if f.order not in ('asc', 'desc'):
@@ -159,6 +189,7 @@ def _row(event, day, loc, farm, cat_sw, cat_en, cause_name, animal, dam_tag, hea
     logged = eat_date(event.logged_at or event.created_at)
     sick = event.days_sick if event.days_sick is not None else (
         (day - event.sick_since).days if event.sick_since else None)
+    delay = (logged - day).days if logged else None
     return dict(
         key=f'{event.id}-{animal.id}' if animal else f'{event.id}-u', id=event.id,
         animal_id=animal.id if animal else None, head=head,
@@ -166,7 +197,8 @@ def _row(event, day, loc, farm, cat_sw, cat_en, cause_name, animal, dam_tag, hea
         category_id=event.category_id, category=cat_sw or cat_en,
         sex=animal.sex.value if animal else None, age_days=age_days, age_label=age_label(age_days),
         age_group=age_group(birth, day), farm_id=loc, farm=farm, death_date=day, logged_date=logged,
-        logging_delay_days=(logged - day).days if logged else None,
+        logging_delay_days=delay, delay_band=delay_band(delay), days_sick_band=sick_band(sick),
+        dam_id=animal.dam_id if animal else None,
         cause_logged=cause_name or event.cause_of_death or None, cause_confirmed=None,
         cause_logged_id=event.cause_of_death_id, cause_id=event.cause_of_death_id,
         review_id=None, review_state=None, review_overdue=False,
@@ -204,6 +236,7 @@ async def load_rows(db, f: DeathFilters):
         if remainder > 0:
             rows.append(_row(event, day, loc, farm, cat_sw, cat_en, cause_name, None, None, remainder))
     await attach_reviews(db, rows)
+    await attach_context(db, rows)
     cause = (f.cause or '').strip().lower()
     treated_by = (f.treated_by or '').strip().lower()
 
@@ -212,14 +245,44 @@ async def load_rows(db, f: DeathFilters):
             return False
         if f.sex and row['sex'] != f.sex:
             return False
-        if f.age_group and row['age_group'] not in f.age_group:
+        if f.age_group and (row['age_group'] or AGE_UNKNOWN) not in f.age_group:
             return False
         if cause and cause not in ((row['cause_logged'] or '').lower(), (row['cause_confirmed'] or '').lower()):
             return False
         if treated_by and treated_by not in (row['treated_by'] or '').lower():
             return False
-        if f.review_status and row['review_status'] != f.review_status:
+        if f.review_status in REVIEW_STATUSES[:2] and row['review_status'] != f.review_status:
             return False
+        if f.review_status == 'awaiting' and (row['review_status'] == 'reviewed' or row['review_state'] == 'pre_review'):
+            return False
+        if f.review_status == 'overdue' and not row['review_overdue']:
+            return False
+        if f.treated is not None and row['treated'] != (f.treated == 'yes'):
+            return False
+        if f.treated_by_is is not None:
+            wanted = f.treated_by_is.strip().lower()
+            name = (row['treated_by'] or '').strip().lower()
+            if name != ('' if wanted == NO_TREATER else wanted):
+                return False
+        if f.dam_id is not None and row['dam_id'] != f.dam_id:
+            return False
+        if f.cause_logged_id is not None and row['cause_logged_id'] != f.cause_logged_id:
+            return False
+        if f.cause_match is not None:
+            if row['review_status'] != 'reviewed' or row['cause_logged_id'] is None:
+                return False
+            if (row['cause_id'] == row['cause_logged_id']) != (f.cause_match == 'agree'):
+                return False
+        if f.days_sick_band and row['days_sick_band'] not in f.days_sick_band:
+            return False
+        if f.delay_band and row['delay_band'] not in f.delay_band:
+            return False
+        if f.treatment_delay_band and row['treatment_delay_band'] not in f.treatment_delay_band:
+            return False
+        if f.prevention is not None:
+            found = row['prevention'][f.prevention_type] if f.prevention_type else row['prevention_status']
+            if found != f.prevention:
+                return False
         if f.preventable and (row['preventable'] or 'unknown') != f.preventable:
             return False
         if f.tag and f.tag.strip().lower() == UNTAGGED:
@@ -254,6 +317,7 @@ async def death_record(db, event_id: int, animal_id: Optional[int]):
     head = 1 if animal else max((event.count or 0) - len(linked), 0)
     row = _row(event, day, loc, farm, cat_sw, cat_en, cause_name, animal, dam_tag, head)
     await attach_reviews(db, [row])
+    await attach_context(db, [row])
     disease = await db.get(Disease, event.disease_id) if event.disease_id else None
     creator = await db.get(User, event.created_by) if event.created_by else None
     since = day - timedelta(days=HEALTH_WINDOW_DAYS)

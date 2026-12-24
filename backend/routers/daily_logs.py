@@ -18,6 +18,7 @@ from services.births import save_daily_birth, invalid
 from services.mortality import _validate_death_cause
 from services.death_logging import validate_death, death_values, death_response, DEATH_FIELDS
 from services.death_reviews import guard_death_removal, release_event_reviews, sync_pending_reviews
+from services.mortality_alerts import check_sudden_clusters
 from services.stock import apply_event_to_stock, check_stock_availability, reverse_event_stock
 
 logger = logging.getLogger(__name__)
@@ -333,6 +334,7 @@ async def create_daily_log(
             await _sync_animals_from_event(db, event, daily_log, current_user, transactional=True))
         if event.event_type == EventType.DEATH:
             await sync_pending_reviews(db, event, current_user.id)
+            await check_sudden_clusters(db, event)
     await db.commit()
 
     # A register rollback expires every loaded object, so reload what the response reads
@@ -465,6 +467,7 @@ async def add_event_to_daily_log(
         sync_warnings = await _sync_animals_from_event(db, event, log, current_user, transactional=True)
     if event.event_type == EventType.DEATH:
         await sync_pending_reviews(db, event, current_user.id)
+        await check_sudden_clusters(db, event)
     await db.commit()
 
     if event.event_type not in _PRODUCTIVITY_EVENTS:
@@ -833,6 +836,7 @@ async def update_event(
         sync_warnings += await _sync_animals_from_event(db, event, daily_log, current_user, transactional=True)
     if EventType.DEATH in (old_type, event.event_type):
         await sync_pending_reviews(db, event, current_user.id)
+        await check_sudden_clusters(db, event)
     await db.commit()
 
     if not transactional:

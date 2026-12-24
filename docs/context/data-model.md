@@ -274,6 +274,10 @@ Status and choice columns are `String`, checked in `services/death_reviews.py` (
 - **death_review_changes / DeathReviewChange**: `id`; `review_id: Integer ! [IX, no FK]` (outlives a deleted review); `changed_by: Integer ? [FK users.id]`; `changed_at: DateTime(tz) !`; `action: String(20) !` (CREATED / SUBMITTED / EDITED / ACTION / FILE / DELETED); `reason: Text ?` (required for EDITED on a locked review and for DELETED of a draft/submitted one); `before`, `after: JSON ?` (changed fields only for EDITED).
 - Writers: `services/death_reviews.py` only (plus `routers/death_reviews.py` for files and `routers/people.py`). Deletes of a review use plain SQL child deletes (no reliance on FK cascades). No backfill: older deaths have no review rows.
 
+## Mortality alerts (new table 2026-12-24, created by `create_all`; also migrations/add_mortality_alerts.sql; decision 0021)
+- **mortality_alerts / MortalityAlert**: `id: Integer ! [PK]`; `kind: String(20) !` (SUDDEN_CLUSTER); `location_id: Integer ! [FK locations.id]`; `species: String(10) !` (SpeciesType value, plain string); `status: String(14) !` (OPEN / ACKNOWLEDGED); `window_start: Date !`, `window_end: Date !` (death dates of the first and last death); `event_ids: JSON !` (DEATH event ids, no FK: a deleted event leaves its id); `head: Integer !`; `created_at`, `updated_at` (server default now); `acknowledged_at: DateTime(tz) ?`; `acknowledged_by: Integer ? [FK users.id]`; `note: Text ?` (required by the acknowledge route). Index `ix_mortality_alerts_farm_species_status` (location_id, species, status).
+- Writers: `services/mortality_alerts.py` only (every DEATH write path via `check_sudden_clusters`, the nightly scan, acknowledge).
+
 ## bcs_records / BCSRecord
 - `id: Integer ! [PK; IX]`; `animal_id: Integer ! [FK animals.id; IX]`; `score_date: Date !`; `bcs: Numeric(3,1) !`; `scored_by: String(255) ?`; `notes: Text ?`.
 - `created_by: Integer ? [FK users.id]`; `created_at: DateTime(timezone=True)`.

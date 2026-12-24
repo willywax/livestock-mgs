@@ -118,6 +118,11 @@ Owner runs these (Claude does not run gcloud). Replace `<project>`, `<region>` a
 4. Test it now instead of waiting for 1 January: `gcloud scheduler jobs run shamba-close-year --project <project> --location <region>`. The backend log shows `close-year job by ...`; the status is `saved` or `already_saved`. Run once on a test deployment first: a run saves the current year's 1 Jan head.
 The backend accepts unauthenticated HTTP at the Cloud Run level (the frontend calls it directly), so no `roles/run.invoker` binding is needed; the app checks the token. If the service is ever made private, also grant the scheduler account `roles/run.invoker` on it.
 
+## Scheduled job: mortality alert scan (decision 0021; not created yet)
+Uses the same scheduler identity and backend env vars as close-year (steps 1-2 above). Owner runs:
+`gcloud scheduler jobs create http shamba-mortality-alerts --project <project> --location <region> --schedule "15 2 * * *" --time-zone "Africa/Dar_es_Salaam" --uri "<backend-url>/api/internal/mortality-alerts/scan" --http-method POST --oidc-service-account-email shamba-scheduler@<project>.iam.gserviceaccount.com --oidc-token-audience "<backend-url>" --attempt-deadline 300s --max-retry-attempts 3 --min-backoff 60s`.
+Test with `gcloud scheduler jobs run shamba-mortality-alerts ...`; the log shows `mortality-alert scan by ...`. Retries are harmless (deaths already in an alert are skipped). Without the job, alerts still open on every death save; the scan only adds back-dated and pre-release deaths.
+
 ## Release steps (manual; run only via `/release`, when asked)
 1. On a clean branch: import smoke test, syntax lint and `npm run build` all pass (`/ship-check`). No automated backend tests exist.
 2. Backend (from `backend/`): `gcloud builds submit --tag <image> .` then `gcloud run deploy shamba-backend --image <image> --platform managed --region <confirmed region>`; bind env/secrets by name.

@@ -23,13 +23,22 @@ def death_filters(
     age_group: List[str] = Query(default=[]), death_type: List[str] = Query(default=[]),
     cause: Optional[str] = None, cause_id: Optional[int] = None, preventable: Optional[str] = None,
     review_status: Optional[str] = None, treated_by: Optional[str] = None, tag: Optional[str] = None,
+    treated: Optional[str] = None, treated_by_is: Optional[str] = None, dam_id: Optional[int] = None,
+    cause_logged_id: Optional[int] = None, cause_match: Optional[str] = None,
+    days_sick_band: List[str] = Query(default=[]), delay_band: List[str] = Query(default=[]),
+    treatment_delay_band: List[str] = Query(default=[]), prevention: Optional[str] = None,
+    prevention_type: Optional[str] = None,
     sort: str = 'death_date', order: str = 'desc',
 ) -> DeathFilters:
     return check_filters(DeathFilters(
         year=year, date_from=date_from, date_to=date_to, farm=farm, species=[s for s in species],
         category=category, sex=sex.value if sex else None, age_group=age_group, death_type=death_type,
         cause=cause, cause_id=cause_id, preventable=preventable, review_status=review_status,
-        treated_by=treated_by, tag=tag, sort=sort, order=order))
+        treated_by=treated_by, tag=tag, treated=treated, treated_by_is=treated_by_is, dam_id=dam_id,
+        cause_logged_id=cause_logged_id, cause_match=cause_match, days_sick_band=days_sick_band,
+        delay_band=delay_band, treatment_delay_band=treatment_delay_band, prevention=prevention,
+        prevention_type=prevention_type,
+        sort=sort, order=order))
 
 
 @router.get('/deaths')

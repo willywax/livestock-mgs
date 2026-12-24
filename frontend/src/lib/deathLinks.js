@@ -1,7 +1,12 @@
 // Builds /deaths URLs whose filters match a mortality-report aggregate exactly.
-export const LIST_KEYS = ['farm', 'species', 'category', 'age_group', 'death_type'];
+export const LIST_KEYS = ['farm', 'species', 'category', 'age_group', 'death_type',
+  'days_sick_band', 'delay_band', 'treatment_delay_band'];
 export const SINGLE_KEYS = ['year', 'date_from', 'date_to', 'sex', 'cause', 'cause_id', 'preventable',
-  'review_status', 'treated_by', 'tag', 'sort', 'order', 'page', 'page_size'];
+  'review_status', 'treated_by', 'tag', 'sort', 'order', 'page', 'page_size',
+  // Drill-down filters from the mortality analytics (decision 0021); no form fields, shown as a note.
+  'treated', 'treated_by_is', 'dam_id', 'cause_logged_id', 'cause_match', 'prevention', 'prevention_type'];
+export const DRILL_KEYS = ['days_sick_band', 'delay_band', 'treatment_delay_band', 'treated', 'treated_by_is',
+  'dam_id', 'cause_logged_id', 'cause_match', 'prevention', 'prevention_type'];
 
 export function deathsSearch(filters = {}) {
   const params = new URLSearchParams();

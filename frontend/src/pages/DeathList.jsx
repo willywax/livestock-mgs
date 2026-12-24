@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { createDeathReview, exportDeaths, getCategories, getDeaths, getLocations } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { PRE_REVIEW_LABEL } from '../lib/deathReviews';
-import { deathsSearch, recordUrl, searchToFilters } from '../lib/deathLinks';
+import { DRILL_KEYS, deathsSearch, recordUrl, searchToFilters } from '../lib/deathLinks';
 import { DEATH_TYPES } from '../components/DeathFields';
 import { Button } from '../components/ui/button';
 import { Card, CardContent } from '../components/ui/card';
@@ -138,12 +138,16 @@ export default function DeathList() {
       <label className="text-sm">Cause (logged or confirmed)<Input value={draft.cause} onChange={(e) => set({ cause: e.target.value, cause_id: '' })} /></label>
       <label className="text-sm">Treated by<Input value={draft.treated_by} onChange={(e) => set({ treated_by: e.target.value })} /></label>
       <label className="text-sm">Review status<select value={draft.review_status} onChange={(e) => set({ review_status: e.target.value })} className="mt-1 block w-full rounded-md border bg-background p-2">
-        <option value="">Any</option><option value="unreviewed">Not reviewed</option><option value="reviewed">Reviewed</option></select></label>
+        <option value="">Any</option><option value="unreviewed">Not reviewed</option><option value="awaiting">Not reviewed (excl. pre-review)</option>
+        <option value="overdue">Review overdue</option><option value="reviewed">Reviewed</option></select></label>
       <label className="text-sm">Preventable<select value={draft.preventable} onChange={(e) => set({ preventable: e.target.value })} className="mt-1 block w-full rounded-md border bg-background p-2">
         <option value="">Any</option><option value="yes">Yes</option><option value="likely">Likely</option><option value="no">No</option><option value="unknown">Unknown</option></select></label>
       <div className="flex items-end gap-2 xl:col-span-2"><Button type="submit">Apply filters</Button>
         <Button type="button" variant="outline" onClick={() => navigate('/deaths')}>Clear</Button>
-        {filters.cause_id && <span className="text-xs text-muted-foreground">Filtered by one structured cause from the dashboard.</span>}</div>
+        {filters.cause_id && <span className="text-xs text-muted-foreground">Filtered by one structured cause from the dashboard.</span>}
+        {DRILL_KEYS.some((key) => [].concat(filters[key] || []).length) && <span className="text-xs text-muted-foreground">
+          Also filtered from the mortality page: {DRILL_KEYS.filter((key) => [].concat(filters[key] || []).length)
+            .map((key) => `${key.replace(/_/g, ' ')} = ${[].concat(filters[key]).join(', ')}`).join('; ')}. Clear to remove.</span>}</div>
     </form></CardContent></Card>
     {error ? <p role="alert" className="rounded-lg bg-red-50 p-4 text-red-800">{error}</p> : !data ? <p role="status" className="rounded-lg border p-8">Loading deaths…</p> : <>
       <div className="flex flex-wrap items-center gap-3"><p className="text-sm text-muted-foreground">{data.total} rows · {data.total_head} head</p>

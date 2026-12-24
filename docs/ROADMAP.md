@@ -27,11 +27,12 @@ Death logging follow-up: run `python -m scripts.diagnose_deaths` on dev-ai (coun
 
 Family productivity follow-up: preview `scripts.recompute_dam_summaries --dry-run` on the verified dev DB, inspect the changed count, then apply through an authorized release. Browser-check year/lifetime comparisons.
 
-Owner actions still open from the December branches: apply `add_tag_search_indexes.sql` (outside a transaction), `add_birth_tags.sql`, `add_cycle_source.sql`, `add_cycle_outcome.sql`, `add_animal_dam_changes.sql`, `add_mortality_year.sql`, `add_herd_opening_stale.sql` on the dev DB, then production; run `scripts.backfill_calvings` and `scripts.backfill_abortions` (dry run first); set `TEMP_TAG_MAX_DAYS`, the close-year job env vars and the Cloud Scheduler job; browser-check the new screens.
+Owner actions still open from the December branches: apply `add_tag_search_indexes.sql` (outside a transaction), `add_birth_tags.sql`, `add_cycle_source.sql`, `add_cycle_outcome.sql`, `add_animal_dam_changes.sql`, `add_mortality_year.sql`, `add_herd_opening_stale.sql`, `add_mortality_alerts.sql` on the dev DB, then production; run `scripts.backfill_calvings` and `scripts.backfill_abortions` (dry run first); set `TEMP_TAG_MAX_DAYS`, the close-year job env vars and the Cloud Scheduler jobs (close-year, mortality alert scan); browser-check the new screens.
 
 ## Done
 | When | Branch | Item |
 |---|---|---|
+| 2026-12-24 | `feat/mortality-analytics` | Mortality page tabs (overview tiles, causes, age, illness & treatment, prevention, discipline, deaths), drill-down filters for every bucket, sudden-death cluster alerts with admin acknowledge and nightly scan (decision 0021) |
 | 2026-12-23 | `feat/death-review` | Death reviews (R22): auto PENDING review per dead animal due logged + 3 days, admin review form with submit/lock/reason audit, group and birth-loss reviews, actions, evidence files, People settings, dashboard due/overdue, reports use confirmed causes (decision 0020) |
 | 2026-12-23 | `feat/death-logging` | One death validator, structured death type fields, `logged_at`; death list/record/export and dashboard drill-down (decision 0019) |
 | 2026-12-22 | `fix/family-productivity` | Shared live productivity; transactional summary caches; year/lifetime Family comparison; idempotent repair script (decision 0018) |

@@ -1,5 +1,12 @@
 # Changelog
 
+## feat/mortality-analytics (2026-12-24)
+- `GET /api/reports/mortality/analytics` (decision 0021): tiles (preventable % of reviewed, sudden %, not yet reviewed, overdue reviews, open actions), death type by farm/category/month, preventability by farm/category/cause/treated by, logged vs confirmed cause agreement, age histogram and young-stock loss, illness (days sick, days to first treatment, treated vs not, outcomes by treated by), prevention status at death vs farm health intervals, dams with 2+ offspring deaths, logging/review/action discipline. Built from the death list rows; every bucket returns its `/api/deaths` filters and a test opens all of them. `/api/reports/mortality` is unchanged.
+- New additive `/api/deaths` filters and row fields for those drill-downs (bands, treated, dam, cause match, prevention, review awaiting/overdue).
+- Sudden-death cluster alerts: 2+ sudden head on one farm and species within 7 days open a `mortality_alerts` row (checked on every death save and by `POST /api/internal/mortality-alerts/scan` nightly); no duplicates; admin acknowledges with a note. Red alerts on the Dashboard and the Mortality page link to the deaths.
+- Mortality page tabs: Overview, Causes, Age, Illness & treatment, Prevention, Discipline, Deaths list; category filter; mobile layout.
+- One new table (`migrations/add_mortality_alerts.sql`, also `create_all`). Tests: `tests/test_mortality_breakdowns.py` (12), `tests/test_mortality_alerts.py` (10), frontend `MortalityAlertStrip.test.jsx`, `MortalitySections.test.jsx`.
+
 ## chore/release-2026-12 (2026-12-23)
 - Release prep, no feature changes: `docs/RELEASE_2026-12.md` (migration order and status, backfill dry-run/real order, env vars, deploy order, smoke tests).
 - Death reviews start at `REVIEWS_START_DATE` (EAT date, decision 0020 point 11): deaths logged before it get no automatic review (also when edited later, which previously created an instantly overdue review), show "not reviewed (pre-review)" and never count as due/overdue. Unset or invalid = reviews off. Tests in `tests/test_death_reviews.py`; `tests/conftest.py` sets 2000-01-01.

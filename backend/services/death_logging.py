@@ -112,5 +112,7 @@ async def save_animal_death(db, animal, data, user):
     await _sync_animals_from_event(db, event, log, user, transactional=True)
     from services.death_reviews import sync_pending_reviews
     await sync_pending_reviews(db, event, user.id)
+    from services.mortality_alerts import check_sudden_clusters
+    await check_sudden_clusters(db, event)
     log.has_events = True
     return event

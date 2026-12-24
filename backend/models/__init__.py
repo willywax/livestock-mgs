@@ -70,6 +70,7 @@ from models.mortality import (  # noqa: F401
     MortalityThreshold,
     HerdOpening,
     MortalityTarget,
+    MortalityAlert,
 )
 from models.death_reviews import (  # noqa: F401
     Person,

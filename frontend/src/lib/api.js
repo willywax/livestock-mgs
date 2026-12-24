@@ -305,3 +305,9 @@ export const uploadReviewFile = (id, formData) => api.post(`/death-reviews/${id}
   headers: { 'Content-Type': 'multipart/form-data' },
 });
 export const deleteReviewFile = (id, fileId) => api.delete(`/death-reviews/${id}/files/${fileId}`);
+
+// Mortality analytics and sudden-death alerts (decision 0021). `search` is built by lib/deathLinks.js
+// deathsSearch, so list params repeat (farm=1&farm=2) as the backend expects.
+export const getMortalityAnalytics = (search) => api.get(`/reports/mortality/analytics?${search}`);
+export const getMortalityAlerts = (params) => api.get('/mortality-alerts', { params });
+export const acknowledgeMortalityAlert = (id, note) => api.post(`/mortality-alerts/${id}/acknowledge`, { note });

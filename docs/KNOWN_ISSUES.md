@@ -100,6 +100,17 @@ Best-effort sync of non-birth daily-log events to the register, verified on SQLi
 - `add_death_logging.sql` runs on every startup (bootstrap). Its two UPDATEs only touch rows with a NULL `logged_at` or a legacy death with a drifted timestamp. Not run on PostgreSQL yet (dev-ai first). `scripts.diagnose_deaths` has not been run on any database.
 - Filtering past SQL is in Python over the date/farm/species/category/type-filtered rows; fine at farm scale, not for very large histories. Browser checks of the new pages and dashboard links were not done.
 
+## Mortality analytics and cluster alerts (`feat/mortality-analytics`, decision 0021)
+- Two sudden deaths saved at the same instant on one farm can each open an alert (no row lock); the nightly scan does not merge them. Unverified under load.
+- A deleted or edited death keeps its id and head in an alert; the alert's death list link then shows fewer deaths than its head.
+- An alert's death-list link filters by farm, species, SUDDEN and its date window, not by its event ids (the death list has no event filter): if an older alert's window overlaps, the link also lists that alert's deaths.
+- An open alert keeps growing while sudden deaths keep coming within 6 days of its window, so its window can be longer than 7 days until an admin acknowledges it (by design, decision 0021).
+- The cluster check runs inside the death save: an error in it rolls back the death, as `sync_pending_reviews` already does.
+- Prevention status is group-level only (no per-animal treatments, R23), and `health_intervals` is per event type, not per vaccine.
+- "Treated by" figures use the death's logged `attending_vet`, not the review's treated-by person.
+- When a category is chosen on the Mortality page, the original rate cards, monthly chart, cause chart and farm table still cover every category (only the new tiles and tabs filter by category).
+- Each analytics call loads every matching death row and its health events in Python (fine at farm scale, not measured on PostgreSQL). `add_mortality_alerts.sql` and the JSON `event_ids` column were checked on SQLite only (Docker was not running). The new page tabs were checked by build and unit tests only, not in a browser or on a phone.
+
 ## Death reviews (`feat/death-review`, decision 0020)
 - A register status edit from `dead` back to `active` (`PUT /api/animals/{id}`) changes only the animal; the DEATH event, and so its review, stays. This was already true for the event before reviews.
 - A birth-loss review points at its cycle without a foreign key. If that abortion is reverted (cycle reopened or removed), the review stays and shows "record removed" or the cycle's new state; nothing blocks the revert.

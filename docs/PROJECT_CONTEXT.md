@@ -1,5 +1,7 @@
 # ShambaManager — Project Context (handoff file)
 
+> Working-branch update 2026-12-24: `feat/mortality-analytics` (from `main` at `36e7532`, not committed, pushed or deployed) adds decision 0021: `GET /api/reports/mortality/analytics` (every Mortality page figure built from the death list rows, each bucket with its `/api/deaths` drill-down filters), new additive death-list filters, sudden-death cluster alerts in a new `mortality_alerts` table (checked on every death save and by a nightly `POST /api/internal/mortality-alerts/scan`, admin acknowledges with a note, red Dashboard alert), and the Mortality page tabs. Migration `backend/migrations/add_mortality_alerts.sql` not yet applied anywhere; the scan Scheduler job is not created.
+
 > Working-branch update 2026-12-23: `feat/death-review` is based on `main` at `ebed205` (death logging + death records + live dam productivity, decisions 0018-0019; not pushed or deployed). It adds death reviews (decision 0020, roadmap R22): an automatic PENDING review per dead animal due 3 days after logging, an admin review form with submit/lock and a reasoned change log, group and stillbirth/abortion reviews, follow-up actions, evidence files in Cloud Storage, Settings → People, Dashboard due/overdue counts, and reports that use the submitted confirmed cause. Seven new tables (`backend/migrations/add_death_reviews.sql`, also created by `create_all`); nothing existing changes. Not yet applied to `dev-ai` or production, and not deployed.
 
 > Working-branch update 2026-12-22: `fix/family-productivity` is based on `main` at `a49312b`. Shared live dam productivity, transactional summary refreshes, year/lifetime Family columns and `scripts.recompute_dam_summaries --dry-run` are implemented with no schema changes. See [diagnosis and write-path audit](FAMILY_PRODUCTIVITY.md) and decision 0018. This branch has not been deployed or repaired a live database; the deployment note below remains the live release.
@@ -49,18 +51,18 @@ livestock-mgs/
   backend/
     server.py               app wiring only (CORS, startup/shutdown, router registration; decision 0012)
     bootstrap.py            startup: create_all + additive DDL + seeds
-    routers/                34 endpoint modules + __init__.py (ROUTERS order matters); 167 /api routes in total (2026-12-23)
+    routers/                35 endpoint modules + __init__.py (ROUTERS order matters); 171 /api routes in total (2026-12-24)
     reports_router.py       read-only /api/reports/{calving,reproductive-status,abortions}
     services/               shared logic: stock, stock_snapshot, animal_sync, births, tag_search, calving, dam_resolution,
                             cycle_outcome, abortion_backfill, family, reproduction, transitions, mortality,
-                            mortality_analytics, herd_opening, common, seed (module map: docs/context/backend-map.md)
+                            mortality_analytics, mortality_breakdowns, mortality_alerts, death_context, herd_opening, common, seed (module map: docs/context/backend-map.md)
     models/                 SQLAlchemy models and enums by domain (package)
     schemas/                Pydantic request/response models by domain (package)
     internal_auth.py        Google OIDC check for the internal close-year job
     database.py, auth.py, seed_data.py, requirements.txt, Dockerfile
     migrations/             hand-run additive SQL: add_perf_indexes, add_daily_reproductive_sync, add_lifetime_calvings,
                             add_tag_search_indexes, add_birth_tags, add_cycle_source, add_cycle_outcome,
-                            add_animal_dam_changes, add_mortality_year, add_herd_opening_stale (+ backfill_daily_event_links.py)
+                            add_animal_dam_changes, add_mortality_year, add_herd_opening_stale, add_death_logging, add_death_reviews, add_mortality_alerts (+ backfill_daily_event_links.py)
     scripts/                backfill_calvings, backfill_abortions (dry run by default), bench_mortality_report, herd_opening_check
     tests/                  conftest.py + 22 offline SQLite modules (334 tests) + 3 live-HTTP modules excluded by collect_ignore
   frontend/
@@ -97,7 +99,7 @@ Omitted: `.venv`, `node_modules`, `frontend/build`, caches, `.git`, `.vscode/` (
 6. Event-to-register sync (decision 0009): non-birth daily-log events update matching `animals` rows (status, location, category) best-effort after the stock commit; `EventResponse.sync_warnings` reports skipped tags.
 7. Reproduction: `reproductive_cycles` (each with one derived result: Calved, Aborted, Open, Unknown, In progress; decision 0014), `reproductive_events`, `bull_assignments`, `bcs_records`. Abortions close the dam's open cycle in the same commit; admins close old cycles on `/reproduction/close-cycles`; every result change is audited in `reproductive_cycle_changes`. Calving report and calving rate read cycles only (decision 0013).
 8. Animal profile `/animals/:id`: tabs Overview, Family (dam, siblings, offspring per calving, weaned %, offspring sales; admin Set dam audited in `animal_dam_changes`; decision 0015), Breeding, Health, Timeline. Photos in GCS (paths only).
-9. Mortality (decisions 0016-0017): calendar-year at risk, rate, projection, targets, calf loss and insights on `GET /api/reports/mortality`; head on 1 Jan saved in `herd_opening` by a Cloud Scheduler job (`POST /api/internal/herd-opening/close-year`, Google OIDC) or an admin rebuild; reports never write; back-dated changes mark a year stale. The dashboard UI does not show the new fields yet.
+9. Mortality (decisions 0016-0017): calendar-year at risk, rate, projection, targets, calf loss and insights on `GET /api/reports/mortality`; head on 1 Jan saved in `herd_opening` by a Cloud Scheduler job (`POST /api/internal/herd-opening/close-year`, Google OIDC) or an admin rebuild; reports never write; back-dated changes mark a year stale. The dashboard UI does not show most of the calendar-year fields yet (R16). Since decision 0021 the Mortality page has tabs (Overview, Causes, Age, Illness & treatment, Prevention, Discipline, Deaths list) fed by `GET /api/reports/mortality/analytics`, and sudden-death clusters (2+ head, same farm and species, within 7 days) open `mortality_alerts` rows.
 10. Category transitions (decision 0010): rules + audit tables; queue page `/animals/transitions`; first calving moves a heifer to Koo. Transitions move stock directly and write no event.
 11. Identity, reconciliation, sales: `animal_identifiers`, `reconciliation_sessions/entries` (`/reconciliation`, PD-test import), `customers` and `sale_details`.
 12. Startup: `bootstrap.py` runs `create_all`, nullable `ADD COLUMN IF NOT EXISTS` additions and seeds. Starting the backend therefore writes to whatever `DATABASE_URL` points at. Some columns (the birth-tags ones) come only from `backend/migrations/add_birth_tags.sql`, not startup.
@@ -112,7 +114,7 @@ Omitted: `.venv`, `node_modules`, `frontend/build`, caches, `.git`, `.vscode/` (
 **Frontend routes** (`frontend/src/App.js`): `/login`, `/`, `/locations`, `/locations/:id`, `/animals`, `/animals/repeat-breeders`, `/animals/transitions`, `/animals/to-tag`, `/animals/:id`, `/reproduction`, `/reproduction/status`, `/reproduction/close-cycles` (admin), `/farm-health`, `/daily-logs`, `/daily-logs/new`, `/daily-logs/:id`, `/opening-balances`, `/reports`, `/reports/mortality`, `/deaths`, `/deaths/:id`, `/death-reviews`, `/death-reviews/:id`, `/reconciliation`, `/admin/users`, `/settings`; redirects `/repeat-breeders`, `/mortality`, `/users`; `*` -> `/`. Sidebar links `/stock`, `/reports/sales`, `/customers` have no route.
 
 ## 6. Data model
-40 tables in the `backend/models/` package (columns in `docs/context/data-model.md`): `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`, `animals`, `animal_identifiers`, `animal_location_history`, `animal_photos`, `animal_notes`, `animal_dam_changes`, `category_transition_rules`, `category_transitions`, `event_animal_links`, `health_intervals`, `farm_health_events`, `vaccine_types`, `bull_assignments`, `reproductive_cycles`, `reproductive_cycle_changes`, `reproductive_events`, `bcs_records`, `reconciliation_sessions`, `reconciliation_entries`, `customers`, `sale_details`, `death_causes`, `mortality_thresholds`, `herd_opening`, `mortality_targets`, `people`, `death_reviews`, `death_review_deaths`, `death_review_treatments`, `death_review_actions`, `death_review_files`, `death_review_changes` (plus the legacy `registry_sync_outbox` in the database without a model: inert, never drop).
+41 tables in the `backend/models/` package (columns in `docs/context/data-model.md`): `users`, `locations`, `categories`, `opening_balances`, `daily_logs`, `diseases`, `events`, `stock_levels`, `animals`, `animal_identifiers`, `animal_location_history`, `animal_photos`, `animal_notes`, `animal_dam_changes`, `category_transition_rules`, `category_transitions`, `event_animal_links`, `health_intervals`, `farm_health_events`, `vaccine_types`, `bull_assignments`, `reproductive_cycles`, `reproductive_cycle_changes`, `reproductive_events`, `bcs_records`, `reconciliation_sessions`, `reconciliation_entries`, `customers`, `sale_details`, `death_causes`, `mortality_thresholds`, `herd_opening`, `mortality_targets`, `people`, `death_reviews`, `death_review_deaths`, `death_review_treatments`, `death_review_actions`, `death_review_files`, `death_review_changes`, `mortality_alerts` (plus the legacy `registry_sync_outbox` in the database without a model: inert, never drop).
 
 Added in December 2026 (all additive; table in `docs/DATA_MODEL.md`): `animals.dam_id`, `birth_farm_id`, `birth_cycle_id`; `reproductive_cycles.offspring` (JSON), `birth_farm_id`, `birth_event_id`, `source`, `closed_result`; `events.offspring` (JSON); `herd_opening.stale`; new tables `reproductive_cycle_changes`, `animal_dam_changes`, `herd_opening`, `mortality_targets`; tag-search expression indexes.
 
@@ -156,16 +158,16 @@ Domain: counts-based inventory for cattle, sheep and goats across several farms;
 Persisted category names come from `backend/seed_data.py`: do not rename. More terms: `docs/context/glossary.md`.
 
 ## 8. Commands
-Env var NAMES only: `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `REACT_APP_BACKEND_URL`, `GCS_BUCKET_NAME` (optional), `REVIEWS_START_DATE` (death review go-live date; unset = reviews off), `TEMP_TAG_MAX_DAYS` (default 45), `ABORTION_RETAG_DAYS` (default 30), `INTERNAL_JOB_AUDIENCE`, `INTERNAL_JOB_SERVICE_ACCOUNTS` (close-year job); frontend tooling `ENABLE_HEALTH_CHECK`, `ENABLE_VISUAL_EDITS`, `WDS_SOCKET_PORT`; container `PORT`. Obsolete and inert: `REGISTRY_*`, `INTERNAL_SYNC_AUDIENCE`, `SYNC_ALLOWED_SERVICE_ACCOUNTS`.
+Env var NAMES only: `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`, `REACT_APP_BACKEND_URL`, `GCS_BUCKET_NAME` (optional), `REVIEWS_START_DATE` (death review go-live date; unset = reviews off), `TEMP_TAG_MAX_DAYS` (default 45), `ABORTION_RETAG_DAYS` (default 30), `INTERNAL_JOB_AUDIENCE`, `INTERNAL_JOB_SERVICE_ACCOUNTS` (close-year and mortality-alert scan jobs); frontend tooling `ENABLE_HEALTH_CHECK`, `ENABLE_VISUAL_EDITS`, `WDS_SOCKET_PORT`; container `PORT`. Obsolete and inert: `REGISTRY_*`, `INTERNAL_SYNC_AUDIENCE`, `SYNC_ALLOWED_SERVICE_ACCOUNTS`.
 
 Safe database workflow (CLAUDE.md): tests force SQLite in memory; anything needing real PostgreSQL uses only the Neon `dev-ai` branch (its `DATABASE_URL` comes from the owner's VS Code environment; never open, print or paste it) or the Docker test DB; never production.
 
 | Purpose | Command (from) | Status |
 |---|---|---|
-| Import smoke test | `python -c "import server"` (backend; dummy `DATABASE_URL`/`JWT_SECRET` in the shell) | **verified** 2026-12-23 on `feat/death-review`: exit 0, 167 `/api` routes; starts nothing, connects to nothing |
+| Import smoke test | `python -c "import server"` (backend; dummy `DATABASE_URL`/`JWT_SECRET` in the shell) | **verified** 2026-12-24 on `feat/mortality-analytics`: exit 0, 171 `/api` routes; starts nothing, connects to nothing |
 | Syntax lint | `python -m flake8 --select=E9,F63,F7,F82 .` (backend) | **verified** 2026-12-23: 0 findings. Full flake8 ~1,270 style findings, no baseline |
-| Backend tests | `python -m pytest tests -q` (backend; `tests/conftest.py` forces SQLite and a test JWT secret) | **verified** 2026-12-23 on `feat/death-review`: 420 passed in ~250 s. Not valid evidence for PG enums/JSONB/locking |
-| Frontend tests | `npm test -- --watchAll=false` (frontend) | **verified** 2026-12-23 on `feat/death-review`: 15 suites, 68 tests |
+| Backend tests | `python -m pytest tests -q` (backend; `tests/conftest.py` forces SQLite and a test JWT secret) | **verified** 2026-12-24 on `feat/mortality-analytics`: 446 passed in ~330 s. Not valid evidence for PG enums/JSONB/locking |
+| Frontend tests | `npm test -- --watchAll=false` (frontend) | **verified** 2026-12-24 on `feat/mortality-analytics`: 17 suites, 72 tests |
 | Frontend build / lint | `npm run build` (frontend; CRACO includes ESLint) | **verified** 2026-12-23: compiles; 4 older `react-hooks/exhaustive-deps` warnings (DailyLogs, Dashboard, LocationDetail, OpeningBalances) |
 | Test database | `docker compose -f docker-compose.test.yml up -d --wait`, later `... down -v` | not verified. Loopback 5433 |
 | Backend run | `python -m uvicorn server:app --reload --port 8000` (backend) | denied for Claude; the user runs it, against `dev-ai` or the test DB only (runs DDL + seeding) |

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { getDashboard, getDeathReviewSummary, getLocations, getLastEvents, getLastVaccinations, getRegisterReconciliation } from '../lib/api';
+import { getDashboard, getDeathReviewSummary, getLocations, getLastEvents, getLastVaccinations, getMortalityAlerts, getRegisterReconciliation } from '../lib/api';
+import { deathsUrl } from '../lib/deathLinks';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -14,6 +15,16 @@ import { useAuth } from '../context/AuthContext';
 import { coverageTone, summariseReconciliation, TONE_BAR, TONE_TEXT } from '../lib/registerCoverage';
 
 // Death reviews (decision 0020): counts for everyone, an overdue banner for admins (they do the reviews).
+// Open sudden-death cluster alerts (decision 0021): red, shown to every role, each links to its deaths.
+export function MortalityAlertStrip({ alerts }) {
+  if (!alerts?.length) return null;
+  return <div className="space-y-2" data-testid="mortality-alert-strip">{alerts.map((a) => <Link key={a.id} to={deathsUrl(a.filters)} role="alert"
+    className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm font-medium text-red-800 hover:bg-red-100">
+    <WarningCircle className="h-5 w-5 shrink-0" />
+    {a.head} sudden {a.species} deaths at {a.farm} between {a.window_start} and {a.window_end}. See the deaths.
+  </Link>)}</div>;
+}
+
 export function DeathReviewStrip({ summary, isAdmin }) {
   if (!summary) return null;
   return <div className="space-y-3" data-testid="death-review-strip">
@@ -255,6 +266,7 @@ function Dashboard() {
   const [registerRows, setRegisterRows] = useState(null);
   const { isDataEntry, isAdmin } = useAuth();
   const [reviewSummary, setReviewSummary] = useState(null);
+  const [mortalityAlerts, setMortalityAlerts] = useState([]);
 
   useEffect(function() {
     loadLocations();
@@ -282,6 +294,11 @@ function Dashboard() {
       setReviewSummary((await getDeathReviewSummary()).data);
     } catch {
       // Review counts are non-critical: the strip stays hidden
+    }
+    try {
+      setMortalityAlerts((await getMortalityAlerts({ status: 'open' })).data);
+    } catch {
+      // Alerts are non-critical here; the Mortality page shows them too
     }
     try {
       const regRes = await getRegisterReconciliation();
@@ -407,6 +424,7 @@ function Dashboard() {
         </div>
       </div>
 
+      <MortalityAlertStrip alerts={mortalityAlerts} />
       <DeathReviewStrip summary={reviewSummary} isAdmin={isAdmin} />
 
       {data?.selected_location_name && (

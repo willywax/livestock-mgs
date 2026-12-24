@@ -7,7 +7,7 @@ from typing import List, Optional
 from auth import require_roles
 from internal_auth import require_scheduler_service_account
 from database import get_db
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from models import Category, DailyLog, DeathCause, Event, EventType, HerdOpening, Location, MortalityTarget, MortalityThreshold, SpeciesType, User, UserRole
 from schemas import (
     CloseYearResult, DeathCauseCreate, DeathCauseResponse, DeathCauseUpdate, HerdOpeningRow, MortalityReportResponse,
@@ -19,9 +19,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.common import _ANY_ROLE
+from services.death_records import DeathFilters, check_filters
 from services.death_reviews import cause_heads
 from services.herd_opening import close_year, eat_today, rebuild_herd_opening
 from services.mortality_analytics import year_analytics
+from services.mortality_breakdowns import breakdowns
 from services.stock_snapshot import build_stock_snapshot
 
 router = APIRouter()
@@ -245,6 +247,21 @@ async def mortality_report(
         by_month=list(months.values()), flagged=[row for row in farms if row["is_alert"]],
         **analytics,
     )
+
+
+@router.get("/reports/mortality/analytics")
+async def mortality_analytics(
+    year: Optional[int] = None, date_from: Optional[date] = None, date_to: Optional[date] = None,
+    farm: List[int] = Query(default=[]), species: List[SpeciesType] = Query(default=[]),
+    category: List[int] = Query(default=[]),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(*_ANY_ROLE)),
+):
+    """Breakdowns for the Mortality page tabs (decision 0021). Same filters as /api/deaths; every bucket
+    returns the /api/deaths filters that list exactly its deaths. Never writes."""
+    filters = check_filters(DeathFilters(year=year, date_from=date_from, date_to=date_to, farm=farm,
+                                         species=list(species), category=category))
+    return await breakdowns(db, filters)
 
 
 # ---------- Mortality targets (admin CRUD) ----------

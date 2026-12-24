@@ -95,6 +95,25 @@ The board covers active registered females, with overlapping categories rather t
 - Actions (what to change, owner, due date) stay open until marked done or dropped, also after the review is submitted.
 - People (Settings → People) are the staff, vets and others named on reviews. Deactivate, never delete.
 
+## Mortality analytics and cluster alerts (decision 0021)
+- The Mortality page has tabs: Overview, Causes, Age, Illness & treatment, Prevention, Discipline and Deaths list. Every number is a count of head and opens the death list showing exactly those deaths.
+- Preventable % = reviews marked yes or likely, out of submitted reviews. Sudden % = sudden head out of all head. "Not yet reviewed" leaves out pre-review deaths.
+- Cause agreement: among reviewed deaths that had a cause logged, the share where the confirmed cause is the same as the logged cause.
+- Young stock lost before weaning = deaths under 7 months (age groups 0-7d, 8-30d, 1-3m and 3-7m).
+- Illness: days sick before death in bands. Days from first sick to first treatment come from submitted reviews (the first treatment date minus the first sick date). "Treated" and "treated by" mean the vet or person recorded on the death.
+- Prevention at death (group level): for dipping, vaccination and deworming, was the farm's last matching group treatment that covered the animal's species and category within the farm's interval (Farm health → intervals) before the death?
+  - Overdue: a schedule exists and the last treatment is too old, or there was none.
+  - No schedule: no interval is configured.
+  - A death is overdue if any of the three types is overdue.
+- Dams with 2 or more offspring deaths: counted through the registered `dam_id`.
+- Discipline: days from death to logging; reviews submitted on time (by the due date), out of submitted reviews; prevention actions open and past their due date.
+- Sudden-death cluster alert:
+  - It opens when sudden deaths on the same farm and species add up to 2 or more head within 7 days, meaning the first and last death are at most 6 days apart. Deaths 7 or more days apart do not trigger.
+  - Further sudden deaths within 6 days of an open alert's window join it, so an open alert's window can grow past 7 days until it is acknowledged.
+  - Each death is in at most one alert.
+  - An admin acknowledges an alert with a note; this closes it. After that, a new alert needs 2 new head.
+  - Open alerts show in red on the Dashboard and the Mortality page for everyone.
+
 ## Mortality (decisions 0016-0017)
 - Year = calendar year (see above).
 - At risk for a farm, species and category = head on 1 Jan + births, purchases, gifts in, transfers in and category moves into the category (daily-log category change or weaning, and register transitions such as Ndama to Achishwa) up to the report date. Sales, deaths and other exits are not subtracted. A death counts against the category recorded on the death. Herd and farm totals count each animal once: moves between categories, and transfers between farms in the filter, are not added again.
